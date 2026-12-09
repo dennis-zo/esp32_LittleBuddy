@@ -1,0 +1,60 @@
+name: Build iOS IPA (SideStore / AltStore)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios_app/**'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build Unsigned LittleBuddy.ipa
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios_app
+        run: xcodegen generate
+
+      - name: Build iOS Release (.app)
+        working-directory: ios_app
+        run: |
+          xcodebuild \
+            -project LittleBuddy.xcodeproj \
+            -scheme LittleBuddy \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package LittleBuddy.ipa
+        working-directory: ios_app
+        run: |
+          rm -rf Payload LittleBuddy.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LittleBuddy.app Payload/LittleBuddy.app
+          zip -qr LittleBuddy.ipa Payload
+          ls -lh LittleBuddy.ipa
+
+      - name: Upload LittleBuddy.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LittleBuddy-IPA
+          path: ios_app/LittleBuddy.ipa
+          retention-days: 30

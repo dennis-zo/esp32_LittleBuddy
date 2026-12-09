@@ -1,0 +1,238 @@
+#include <Arduino.h>
+#include <Wire.h>
+#include "config.h"
+#include "PowerManager.h"
+#include "DisplayManager.h"
+#include "CompanionUI.h"
+#include "NetworkManager.h"
+#include "BLEManager.h"
+#include "SensorQMI8658.hpp"
+
+static SensorQMI8658 qmi;
+static IMUdata acc;
+static IMUdata gyr;
+
+static uint32_t lastClockUpdate = 0;
+static uint32_t lastBatteryCheck = 0;
+static uint32_t lastSensorCheck = 0;
+static uint32_t lastBleStatePush = 0;
+static uint32_t lastLowBatAlert = 0;
+
+static void sendBuddyStateToPhone() {
+    if (!BLEManager::isConnected()) return;
+    BLEManager::sendState(
+        PowerManager::getBatteryPercentage(),
+        PowerManager::isCharging(),
+        CompanionUI::getPetMood(),
+        CompanionUI::getExpressionName(CompanionUI::getPetExpression()),
+        (int)CompanionUI::getCurrentTab(),
+        PowerManager::getBrightness(),
+        NetworkManager::isConnected(),
+        NetworkManager::getSSID()
+    );
+}
+
+static void performGracefulShutdown() {
+    BLEManager::sendEvent("shutdown", CompanionUI::getPetMood(), "sleeping", 1);
+    CompanionUI::showShutdownPopup();
+    uint32_t t0 = millis();
+    while (millis() - t0 < 850) {
+        DisplayManager::update();
+        delay(5);
+    }
+    // Smooth backlight fade-out before cutting power
+    for (int b = PowerManager::getBrightness(); b >= 0; b -= 5) {
+        PowerManager::setBrightness((uint8_t)b);
+        delay(18);
+    }
+    PowerManager::shutdown();
+}
+
+static void handlePendingBLECommands() {
+    BLECommand cmd;
+    while (BLEManager::popCommand(cmd)) {
+        switch (cmd.type) {
+            case BLE_CMD_EXPR:
+                CompanionUI::setPetExpression(CompanionUI::parseExpressionName(cmd.arg1));
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_ACTION:
+                CompanionUI::triggerRemoteAction(cmd.arg1);
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_TAB_INDEX:
+                CompanionUI::setTab((uint16_t)constrain(cmd.intVal, 0, 4));
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_TAB_NEXT:
+                CompanionUI::nextTab();
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_TAB_PREV:
+                CompanionUI::prevTab();
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_BRIGHTNESS:
+                PowerManager::setBrightness((uint8_t)constrain(cmd.intVal, 5, 100));
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_MESSAGE:
+                CompanionUI::showMessagePopup(cmd.arg1, cmd.arg2);
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_POWER_OFF:
+                performGracefulShutdown();
+                break;
+
+            case BLE_CMD_STATUS_REQ:
+                sendBuddyStateToPhone();
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+void setup() {
+    // 1. Immediately latch hardware power to stay ON when running on battery!
+    PowerManager::init();
+
+    Serial.begin(115200);
+    delay(200);
+    Serial.println("\n==============================================");
+    Serial.println("  Starting ESP32-S3 'SmallFrand' Multi-OS UI  ");
+    Serial.println("==============================================");
+    Serial.printf("[POWER] Power-Hold GPIO %d & %d latched HIGH. Battery: %.2fV (%d%%)\n",
+                  PIN_SYS_EN, PIN_SYS_EN_ALT, PowerManager::getBatteryVoltage(), PowerManager::getBatteryPercentage());
+
+    // 2. Initialize I2C Bus for Touch, IMU and RTC
+    Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+    Wire.setClock(400000);
+
+    // 3. Initialize IMU via SensorLib
+    if (qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, PIN_I2C_SDA, PIN_I2C_SCL)) {
+        Serial.println("[IMU] SensorLib QMI8658 initialized successfully!");
+        qmi.configAccelerometer(SensorQMI8658::ACC_RANGE_4G, SensorQMI8658::ACC_ODR_250Hz, SensorQMI8658::LPF_MODE_0);
+        qmi.configGyroscope(SensorQMI8658::GYR_RANGE_512DPS, SensorQMI8658::GYR_ODR_224_2Hz, SensorQMI8658::LPF_MODE_0);
+        qmi.enableAccelerometer();
+        qmi.enableGyroscope();
+    } else {
+        Serial.println("[IMU] SensorLib QMI8658 begin failed!");
+    }
+
+    // 4. Network (Wi-Fi, NTP, OTA) & Bluetooth Low Energy (BLE)
+    NetworkManager::init([](const char* title, const char* msg) {
+        BLEManager::enqueueMessage(title, msg);
+    });
+    BLEManager::init();
+
+    // 5. Initialize Display, LVGL & CST816T Touch via DriveBus
+    DisplayManager::init();
+
+    // 6. Build Multi-Page Dashboard UI (Watch, Pet, Home, Game)
+    CompanionUI::init();
+}
+
+void loop() {
+    uint32_t now = millis();
+
+    // 0. Monitor physical buttons:
+    //    - PWR short click: previous screen (left) | PWR hold 1.5s: Goodnight popup & power off
+    //    - Middle (BOOT / GPIO0) single click: next screen (right, wraps to first)
+    int pwrEvt = PowerManager::checkPowerButton();
+    if (pwrEvt == 1) {
+        CompanionUI::prevTab();
+    } else if (pwrEvt == 2) {
+        performGracefulShutdown();
+    }
+    if (PowerManager::checkBootButton()) {
+        CompanionUI::nextTab();
+    }
+
+    // 0.5 Process incoming iPhone BLE commands safely on Core 1 (LVGL thread)
+    handlePendingBLECommands();
+
+    // 1. Handle LVGL rendering, touches, and tab switches
+    DisplayManager::update();
+
+    // 1.1 Reactive immediate radar center update whenever GPS coordinates stream in over BLE
+    static uint32_t lastGpsPacketTime = 0;
+    uint32_t currentGpsTime = BLEManager::getTelemetry().lastUpdateMs;
+    if (currentGpsTime != lastGpsPacketTime) {
+        lastGpsPacketTime = currentGpsTime;
+        CompanionUI::updateRadarDisplay();
+        CompanionUI::updatePhoneTelemetry(BLEManager::isConnected(), BLEManager::hasGps(), BLEManager::getTelemetry().speedKmh, BLEManager::getTelemetry().battery);
+    }
+
+    // 2. Pet blinking & animations
+    CompanionUI::tick();
+
+    // 3. Update physics ball game, pet eye tracking & IMU at 60 FPS
+    if (now - lastSensorCheck >= 16) {
+        lastSensorCheck = now;
+        if (qmi.getDataReady()) {
+            qmi.getAccelerometer(acc.x, acc.y, acc.z);
+            CompanionUI::updateSensors(acc.x, acc.y, acc.z);
+        }
+    }
+
+    // 4. Update Cyberpunk HUD clock, date, weather & network status every second
+    if (now - lastClockUpdate >= 1000) {
+        lastClockUpdate = now;
+        char timeStr[16];
+        char dateStr[32];
+        NetworkManager::getFormattedTime(timeStr, sizeof(timeStr));
+        NetworkManager::getFormattedDate(dateStr, sizeof(dateStr));
+        CompanionUI::updateClock(timeStr, dateStr);
+        CompanionUI::updateEnvironment(NetworkManager::getEnvironment());
+
+        static uint32_t lastNetCheck = 0;
+        if (now - lastNetCheck >= 1500) {
+            lastNetCheck = now;
+            CompanionUI::updateNetwork(NetworkManager::isConnected(), NetworkManager::getSSID(), NetworkManager::getRSSI());
+            CompanionUI::updateRadar(NetworkManager::getRadarFlights(), NetworkManager::getRadarFlightCount());
+            CompanionUI::updatePhoneTelemetry(BLEManager::isConnected(), BLEManager::hasGps(), BLEManager::getTelemetry().speedKmh, BLEManager::getTelemetry().battery);
+        }
+    }
+
+    // 5. Update battery percentage & charging status every 500ms for snappy plug-in popup
+    if (now - lastBatteryCheck >= 500) {
+        lastBatteryCheck = now;
+        float v = PowerManager::getBatteryVoltage();
+        int pct = PowerManager::getBatteryPercentage();
+        bool isCharging = PowerManager::isCharging();
+        CompanionUI::updateBattery(pct, isCharging);
+
+        if (!isCharging && pct <= 15 && BLEManager::isConnected() && (lastLowBatAlert == 0 || now - lastLowBatAlert > 600000)) {
+            lastLowBatAlert = now;
+            BLEManager::sendEvent("low_bat", CompanionUI::getPetMood(), CompanionUI::getExpressionName(CompanionUI::getPetExpression()), pct);
+        }
+
+        static uint32_t lastBatLog = 0;
+        if (now - lastBatLog >= 2000) {
+            lastBatLog = now;
+            Serial.printf("[BATTERY] Voltage: %.3fV | Pct: %d%% | CHG: %s | IMU: ax=%.2f ay=%.2f az=%.2f\n",
+                          v, pct, isCharging ? "YES" : "NO", acc.x, acc.y, acc.z);
+        }
+    }
+
+    // 5.5 Periodic BLE state push to iPhone every 2 seconds while connected
+    if (BLEManager::isConnected() && (now - lastBleStatePush >= 2000)) {
+        lastBleStatePush = now;
+        sendBuddyStateToPhone();
+    }
+
+    // 6. Background OTA, Network & BLE
+    NetworkManager::loop();
+    BLEManager::loop();
+
+    delay(1);
+}
