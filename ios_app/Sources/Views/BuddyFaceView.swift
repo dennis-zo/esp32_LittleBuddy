@@ -40,7 +40,7 @@ struct BuddyFaceView: View {
                 Capsule().fill(color).frame(width: 18, height: 4)
                 Capsule().fill(color).frame(width: 18, height: 4)
             }
-        case .happy, .tickled:
+        case .happy, .tickled, .dancing:
             HStack(spacing: 16) {
                 Text("^").font(.system(size: 24, weight: .black, design: .rounded)).foregroundColor(color)
                 Text("^").font(.system(size: 24, weight: .black, design: .rounded)).foregroundColor(color)
@@ -82,6 +82,8 @@ struct BuddyFaceView: View {
             Text("zZ").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(color.opacity(0.8))
         case .surprised:
             Circle().stroke(color, lineWidth: 2.5).frame(width: 10, height: 10)
+        case .dancing:
+            Text("♪ ♫").font(.system(size: 13, weight: .black)).foregroundColor(color)
         case .happy, .love, .tickled:
             Capsule().fill(color).frame(width: 20, height: 5)
         case .grumpy, .sad:

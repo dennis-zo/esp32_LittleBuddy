@@ -14,6 +14,7 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
     case sleeping
     case dizzy
     case waking
+    case dancing
 
     var id: String { rawValue }
 
@@ -32,6 +33,7 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .sleeping:  return "ישן"
         case .dizzy:     return "מסוחרר"
         case .waking:    return "מתעורר"
+        case .dancing:   return "רוקד"
         }
     }
 
@@ -50,6 +52,7 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .sleeping:  return "😴"
         case .dizzy:     return "😵‍💫"
         case .waking:    return "🌤️"
+        case .dancing:   return "🕺"
         }
     }
 
@@ -63,6 +66,7 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .sad, .bored:     return Color(hex: 0x94A3B8)
         case .sleepy, .sleeping:return Color(hex: 0x818CF8)
         case .dizzy:           return Color(hex: 0xC084FC)
+        case .dancing:         return Color(hex: 0xA855F7)
         case .normal:          return Color(hex: 0x4AF6E4)
         }
     }
@@ -107,6 +111,12 @@ struct BuddyState {
     var brightness: Int = 100
     var wifiConnected: Bool = false
     var wifiSSID: String = ""
+    var ancsReady: Bool = false
+    var amsReady: Bool = false
+    var musicPlaying: Bool = false
+    var reactToMusic: Bool = true
+    var reactToNotif: Bool = true
+    var reactToCall: Bool = true
 }
 
 struct BuddyEventItem: Identifiable {

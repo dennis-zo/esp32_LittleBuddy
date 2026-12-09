@@ -11,18 +11,25 @@ enum BLECommandType : uint8_t {
     BLE_CMD_BRIGHTNESS,
     BLE_CMD_MESSAGE,
     BLE_CMD_POWER_OFF,
-    BLE_CMD_STATUS_REQ
+    BLE_CMD_STATUS_REQ,
+    BLE_CMD_MUSIC_STATE,
+    BLE_CMD_APPLE_NOTIF,
+    BLE_CMD_REACTION_CFG
 };
 
 struct BLECommand {
     BLECommandType type = BLE_CMD_NONE;
     int intVal = 0;
-    char arg1[32] = "";
-    char arg2[96] = "";
+    int intVal2 = 0;
+    int intVal3 = 0;
+    char arg1[36] = "";
+    char arg2[48] = "";
+    char arg3[76] = "";
 };
 
 struct PhoneTelemetry {
     bool connected = false;
+    bool paired = false;
     bool hasGps = false;
     float lat = 0.0f;
     float lon = 0.0f;
@@ -39,12 +46,17 @@ public:
     static void init();
     static void loop();
     static bool isConnected();
+    static bool isPaired();
     static bool hasGps();
     static const PhoneTelemetry& getTelemetry();
     static void sendToPhone(const char* message);
     static void sendEvent(const char* name, int mood, const char* expr, int extra = 0);
-    static void sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright, bool wifi, const char* ssid);
+    static void sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright,
+                          bool wifi, const char* ssid, bool musicPlaying,
+                          bool reactMusic, bool reactNotif, bool reactCall);
     static void enqueueMessage(const char* title, const char* body);
+    static void enqueueMusicState(bool playing, const char* track, const char* artist);
+    static void enqueueAppleNotif(uint8_t categoryId, const char* appTag, const char* title, const char* body);
     static bool popCommand(BLECommand& outCmd);
     static void parsePayload(const String& payload);
 };

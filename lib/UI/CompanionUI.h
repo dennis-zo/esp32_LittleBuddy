@@ -16,7 +16,8 @@ enum PetExpression {
     PET_SLEEPY,
     PET_SLEEPING,
     PET_DIZZY,
-    PET_WAKING_GENTLE
+    PET_WAKING_GENTLE,
+    PET_DANCING
 };
 
 class CompanionUI {
@@ -43,6 +44,9 @@ public:
     static void prevTab();
     static void showChargingPopup(int percentage);
     static void showMessagePopup(const char* title, const char* body);
+    static void showAppleNotification(const char* appTag, const char* title, const char* body);
+    static void setMusicState(bool playing, const char* track, const char* artist);
+    static bool isMusicPlaying();
     static void showShutdownPopup();
 
 private:

@@ -9,6 +9,7 @@ struct ReactionsTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    iphoneToBuddyCard
                     globalReactionsCard
                     gpsStreamCard
                     perEventRulesCard
@@ -24,9 +25,145 @@ struct ReactionsTabView: View {
         }
     }
 
+    // MARK: - iPhone Activity -> Little Buddy Reactions (AMS + ANCS)
+
+    private var iphoneToBuddyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("תגובות החבר לפעילות באייפון", systemImage: "music.note.tv.fill")
+                .font(.headline)
+                .foregroundColor(.hudMint)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    statusPill(
+                        title: ble.state.amsReady ? "מוזיקה (AMS) פעיל" : "מוזיקה ממתינה לצימוד",
+                        active: ble.state.amsReady,
+                        color: Color(hex: 0xA855F7)
+                    )
+                    statusPill(
+                        title: ble.state.ancsReady ? "התראות (ANCS) פעיל" : "התראות ממתינות לצימוד",
+                        active: ble.state.ancsReady,
+                        color: Color(hex: 0x25D366)
+                    )
+                }
+
+                if !ble.state.amsReady && !ble.state.ancsReady && !ble.demoMode {
+                    Text("טיפ: ברגע שמתחברים ל-SmallFrand-HUD, אשר את חלון ה-Bluetooth Pairing + \"שתף התראות מערכת\" באייפון — ואז ריקוד במוזיקה והתראות WhatsApp יעבדו גם כשהמסך נעול!")
+                        .font(.caption2)
+                        .foregroundColor(.gray)
+                }
+
+                Divider().background(Color.hudCardBorder)
+
+                Toggle(isOn: Binding(
+                    get: { ble.state.reactToMusic },
+                    set: { ble.sendReactionConfig(music: $0, notif: ble.state.reactToNotif, call: ble.state.reactToCall) }
+                )) {
+                    Label("ריקוד אוטומטי כשמנגנים מוזיקה", systemImage: "music.note")
+                        .foregroundColor(.white)
+                }
+                .tint(Color(hex: 0xA855F7))
+
+                Divider().background(Color.hudCardBorder)
+
+                Toggle(isOn: Binding(
+                    get: { ble.state.reactToNotif },
+                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: $0, call: ble.state.reactToCall) }
+                )) {
+                    Label("תגובה להודעות WhatsApp / SMS", systemImage: "message.fill")
+                        .foregroundColor(.white)
+                }
+                .tint(Color(hex: 0x25D366))
+
+                Divider().background(Color.hudCardBorder)
+
+                Toggle(isOn: Binding(
+                    get: { ble.state.reactToCall },
+                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: ble.state.reactToNotif, call: $0) }
+                )) {
+                    Label("התראה בשיחות נכנסות", systemImage: "phone.fill")
+                        .foregroundColor(.white)
+                }
+                .tint(Color(hex: 0x10B981))
+
+                Divider().background(Color.hudCardBorder)
+
+                HStack(spacing: 8) {
+                    Button {
+                        ble.sendTestReaction(ble.state.musicPlaying ? "music_off" : "music_on")
+                    } label: {
+                        Text(ble.state.musicPlaying ? "⏹ עצור ריקוד" : "🎵 בדוק ריקוד")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0xA855F7).opacity(0.28))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0xA855F7), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        ble.sendTestReaction("whatsapp")
+                    } label: {
+                        Text("💬 בדוק WhatsApp")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0x25D366).opacity(0.24))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0x25D366), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        ble.sendTestReaction("call")
+                    } label: {
+                        Text("📞 בדוק שיחה")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0x10B981).opacity(0.24))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0x10B981), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .font(.subheadline)
+            .padding(14)
+            .background(Color.hudCard)
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.hudCyan.opacity(0.3), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .disabled(!ble.canControl)
+        .opacity(ble.canControl ? 1.0 : 0.55)
+    }
+
+    private func statusPill(title: String, active: Bool, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(active ? color : Color.gray.opacity(0.5))
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(active ? .white : .gray)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(active ? color.opacity(0.18) : Color.hudBackground)
+        .overlay(Capsule().stroke(active ? color.opacity(0.6) : Color.hudCardBorder, lineWidth: 1))
+        .clipShape(Capsule())
+    }
+
+    // MARK: - Little Buddy -> iPhone Reactions
+
     private var globalReactionsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("איך האייפון יגיב לפעולות?", systemImage: "iphone.radiowaves.left.and.right")
+            Label("איך האייפון יגיב לפעולות החבר?", systemImage: "iphone.radiowaves.left.and.right")
                 .font(.headline)
                 .foregroundColor(.hudMint)
 
@@ -134,7 +271,6 @@ struct ReactionsTabView: View {
                 }
             }
 
-            // Quick test buttons
             HStack(spacing: 8) {
                 testEventButton("בדוק ליטוף", event: "love")
                 testEventButton("בדוק ניעור", event: "shake")

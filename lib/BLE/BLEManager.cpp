@@ -1,4 +1,5 @@
 #include "BLEManager.h"
+#include "AppleServices.h"
 #include "NetworkManager.h"
 #include <NimBLEDevice.h>
 #include <ArduinoJson.h>
@@ -14,23 +15,59 @@ static NimBLECharacteristic* pTxCharacteristic = nullptr;
 static PhoneTelemetry telemetry;
 static QueueHandle_t cmdQueue = nullptr;
 
+static uint16_t activeConnHandle = BLE_HS_CONN_HANDLE_NONE;
+static uint32_t pendingSecurityAtMs = 0;
+static bool securityRequested = false;
+
 static void enqueueCommand(const BLECommand& cmd) {
     if (!cmdQueue) return;
     xQueueSend(cmdQueue, &cmd, 0);
 }
 
 class ServerCallbacks: public NimBLEServerCallbacks {
-    void onConnect(NimBLEServer* pServer) {
+    void onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) {
         telemetry.connected = true;
-        Serial.println("[BLE] iPhone connected to SmallFrand-HUD!");
+        activeConnHandle = desc ? desc->conn_handle : BLE_HS_CONN_HANDLE_NONE;
+        securityRequested = false;
+
+        if (desc && desc->sec_state.encrypted) {
+            telemetry.paired = true;
+            pendingSecurityAtMs = 0;
+            Serial.println("[BLE] iPhone connected (already encrypted)!");
+            AppleServices::onEncrypted(desc->conn_handle);
+        } else {
+            telemetry.paired = false;
+            pendingSecurityAtMs = millis() + 700; // Start pairing cleanly right after GATT connect
+            Serial.println("[BLE] iPhone connected! Requesting pairing for ANCS/AMS...");
+        }
+
         BLECommand cmd;
         cmd.type = BLE_CMD_STATUS_REQ;
         enqueueCommand(cmd);
-    };
+    }
+
+    void onAuthenticationComplete(ble_gap_conn_desc* desc) {
+        if (desc && desc->sec_state.encrypted) {
+            telemetry.paired = true;
+            pendingSecurityAtMs = 0;
+            Serial.printf("[BLE] Pairing/Encryption complete! Bonded=%d\n", desc->sec_state.bonded);
+            AppleServices::onEncrypted(desc->conn_handle);
+            BLECommand cmd;
+            cmd.type = BLE_CMD_STATUS_REQ;
+            enqueueCommand(cmd);
+        } else {
+            Serial.println("[BLE] Pairing was declined or failed.");
+        }
+    }
 
     void onDisconnect(NimBLEServer* pServer) {
         telemetry.connected = false;
+        telemetry.paired = false;
         telemetry.hasGps = false;
+        activeConnHandle = BLE_HS_CONN_HANDLE_NONE;
+        pendingSecurityAtMs = 0;
+        securityRequested = false;
+        AppleServices::onDisconnected();
         Serial.println("[BLE] iPhone disconnected. Resuming advertising...");
         NimBLEDevice::startAdvertising();
     }
@@ -68,14 +105,23 @@ class CharacteristicCallbacks: public NimBLECharacteristicCallbacks {
 };
 
 void BLEManager::init() {
-    Serial.println("[BLE] Initializing NimBLE SmallFrand-HUD...");
+    Serial.println("[BLE] Initializing NimBLE SmallFrand-HUD (UART + Apple ANCS/AMS)...");
     if (!cmdQueue) {
-        cmdQueue = xQueueCreate(16, sizeof(BLECommand));
+        cmdQueue = xQueueCreate(20, sizeof(BLECommand));
     }
 
     NimBLEDevice::init("SmallFrand-HUD");
     NimBLEDevice::setMTU(256);
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+
+    // Enable Just-Works Bonding + Secure Connections so iOS exposes ANCS (WhatsApp/Calls) & AMS (Music)
+    NimBLEDevice::setSecurityAuth(true, false, true);
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+    NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+
+    // Register GAP event listener for ANCS & AMS incoming notifications
+    AppleServices::init();
 
     pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(new ServerCallbacks());
@@ -105,6 +151,16 @@ void BLEManager::init() {
 }
 
 void BLEManager::loop() {
+    // Trigger pairing/encryption shortly after iPhone connects so iOS exposes ANCS & AMS
+    if (telemetry.connected && !telemetry.paired && !securityRequested &&
+        activeConnHandle != BLE_HS_CONN_HANDLE_NONE &&
+        pendingSecurityAtMs > 0 && (int32_t)(millis() - pendingSecurityAtMs) >= 0) {
+        securityRequested = true;
+        pendingSecurityAtMs = 0;
+        int rc = NimBLEDevice::startSecurity(activeConnHandle);
+        Serial.printf("[BLE] startSecurity(conn=%u) rc=%d\n", activeConnHandle, rc);
+    }
+
     // Check GPS timeout (if no update for 12 seconds, mark GPS as stale)
     if (telemetry.hasGps && (millis() - telemetry.lastUpdateMs > 12000)) {
         telemetry.hasGps = false;
@@ -114,6 +170,10 @@ void BLEManager::loop() {
 
 bool BLEManager::isConnected() {
     return telemetry.connected;
+}
+
+bool BLEManager::isPaired() {
+    return telemetry.connected && telemetry.paired;
 }
 
 bool BLEManager::hasGps() {
@@ -149,7 +209,9 @@ void BLEManager::sendEvent(const char* name, int mood, const char* expr, int ext
     sendToPhone(buf);
 }
 
-void BLEManager::sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright, bool wifi, const char* ssid) {
+void BLEManager::sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright,
+                           bool wifi, const char* ssid, bool musicPlaying,
+                           bool reactMusic, bool reactNotif, bool reactCall) {
     if (!telemetry.connected) return;
     JsonDocument doc;
     doc["type"] = "state";
@@ -161,7 +223,13 @@ void BLEManager::sendState(int bat, bool chg, int mood, const char* expr, int ta
     doc["bright"] = bright;
     doc["wifi"] = wifi;
     doc["ssid"] = (wifi && ssid) ? ssid : "";
-    char buf[224];
+    doc["ancs"] = AppleServices::isAncsReady();
+    doc["ams"] = AppleServices::isAmsReady();
+    doc["music"] = musicPlaying;
+    doc["rMusic"] = reactMusic;
+    doc["rNotif"] = reactNotif;
+    doc["rCall"] = reactCall;
+    char buf[248];
     size_t len = serializeJson(doc, buf, sizeof(buf) - 1);
     buf[len] = '\0';
     sendToPhone(buf);
@@ -174,6 +242,30 @@ void BLEManager::enqueueMessage(const char* title, const char* body) {
     cmd.arg1[sizeof(cmd.arg1) - 1] = '\0';
     strncpy(cmd.arg2, body ? body : "", sizeof(cmd.arg2) - 1);
     cmd.arg2[sizeof(cmd.arg2) - 1] = '\0';
+    enqueueCommand(cmd);
+}
+
+void BLEManager::enqueueMusicState(bool playing, const char* track, const char* artist) {
+    BLECommand cmd;
+    cmd.type = BLE_CMD_MUSIC_STATE;
+    cmd.intVal = playing ? 1 : 0;
+    strncpy(cmd.arg1, track ? track : "", sizeof(cmd.arg1) - 1);
+    cmd.arg1[sizeof(cmd.arg1) - 1] = '\0';
+    strncpy(cmd.arg2, artist ? artist : "", sizeof(cmd.arg2) - 1);
+    cmd.arg2[sizeof(cmd.arg2) - 1] = '\0';
+    enqueueCommand(cmd);
+}
+
+void BLEManager::enqueueAppleNotif(uint8_t categoryId, const char* appTag, const char* title, const char* body) {
+    BLECommand cmd;
+    cmd.type = BLE_CMD_APPLE_NOTIF;
+    cmd.intVal = (int)categoryId;
+    strncpy(cmd.arg1, appTag ? appTag : "NOTIF", sizeof(cmd.arg1) - 1);
+    cmd.arg1[sizeof(cmd.arg1) - 1] = '\0';
+    strncpy(cmd.arg2, title ? title : "", sizeof(cmd.arg2) - 1);
+    cmd.arg2[sizeof(cmd.arg2) - 1] = '\0';
+    strncpy(cmd.arg3, body ? body : "", sizeof(cmd.arg3) - 1);
+    cmd.arg3[sizeof(cmd.arg3) - 1] = '\0';
     enqueueCommand(cmd);
 }
 
@@ -265,6 +357,27 @@ void BLEManager::parsePayload(const String& val) {
                     enqueueCommand(cmd);
                     return;
                 }
+                if (strcmp(cmdStr, "cfg") == 0) {
+                    cmd.type = BLE_CMD_REACTION_CFG;
+                    cmd.intVal  = doc["music"].is<bool>() ? (doc["music"].as<bool>() ? 1 : 0) : -1;
+                    cmd.intVal2 = doc["notif"].is<bool>() ? (doc["notif"].as<bool>() ? 1 : 0) : -1;
+                    cmd.intVal3 = doc["call"].is<bool>()  ? (doc["call"].as<bool>()  ? 1 : 0) : -1;
+                    enqueueCommand(cmd);
+                    return;
+                }
+                if (strcmp(cmdStr, "test") == 0 && doc["val"].is<const char*>()) {
+                    const char* tv = doc["val"];
+                    if (strcmp(tv, "music_on") == 0) {
+                        enqueueMusicState(true, "Cyber Groove", "iPhone Music");
+                    } else if (strcmp(tv, "music_off") == 0) {
+                        enqueueMusicState(false, "", "");
+                    } else if (strcmp(tv, "whatsapp") == 0) {
+                        enqueueAppleNotif(4, "WHATSAPP", "WhatsApp", "New message on iPhone!");
+                    } else if (strcmp(tv, "call") == 0) {
+                        enqueueAppleNotif(1, "CALL", "Incoming Call", "Ringing on iPhone...");
+                    }
+                    return;
+                }
                 if (strcmp(cmdStr, "power") == 0 && doc["val"].is<const char*>()) {
                     if (strcmp(doc["val"], "off") == 0) {
                         cmd.type = BLE_CMD_POWER_OFF;
@@ -316,11 +429,7 @@ void BLEManager::parsePayload(const String& val) {
                 strncpy(telemetry.lastNotif, msg, sizeof(telemetry.lastNotif) - 1);
                 telemetry.lastNotif[sizeof(telemetry.lastNotif) - 1] = '\0';
                 Serial.printf("[BLE-NOTIF] %s\n", telemetry.lastNotif);
-                BLECommand cmd;
-                cmd.type = BLE_CMD_MESSAGE;
-                strncpy(cmd.arg1, "iPhone", sizeof(cmd.arg1) - 1);
-                strncpy(cmd.arg2, msg, sizeof(cmd.arg2) - 1);
-                enqueueCommand(cmd);
+                enqueueMessage("iPhone", msg);
                 return;
             }
         }
@@ -332,11 +441,7 @@ void BLEManager::parsePayload(const String& val) {
         strncpy(telemetry.lastNotif, msg, sizeof(telemetry.lastNotif) - 1);
         telemetry.lastNotif[sizeof(telemetry.lastNotif) - 1] = '\0';
         Serial.printf("[BLE-NOTIF] %s\n", telemetry.lastNotif);
-        BLECommand cmd;
-        cmd.type = BLE_CMD_MESSAGE;
-        strncpy(cmd.arg1, "iPhone", sizeof(cmd.arg1) - 1);
-        strncpy(cmd.arg2, msg, sizeof(cmd.arg2) - 1);
-        enqueueCommand(cmd);
+        enqueueMessage("iPhone", msg);
         return;
     }
 

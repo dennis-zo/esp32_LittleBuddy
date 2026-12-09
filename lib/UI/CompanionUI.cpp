@@ -161,6 +161,11 @@ static lv_obj_t *msg_popup_title   = nullptr;
 static lv_obj_t *msg_popup_body    = nullptr;
 static uint32_t msgPopupUntil      = 0;
 
+// Music Now-Playing Pill (on lv_layer_top, visible while iPhone music is playing)
+static lv_obj_t *music_pill_card   = nullptr;
+static lv_obj_t *music_pill_lbl    = nullptr;
+static bool isMusicDancing         = false;
+
 // Watch mini pet widgets
 static lv_obj_t *watch_pet_eye_l;
 static lv_obj_t *watch_pet_eye_r;
@@ -1755,6 +1760,52 @@ static void renderPetPixelFace(uint32_t now) {
             petDrawCell(14, 13 + wy,     PURP_CORE);
             break;
         }
+
+        case PET_DANCING: {
+            // Rhythmic 120 BPM dance sway + joyful bouncing eyes + singing mouth + floating pixel music notes!
+            float beat = now * 0.0085f;
+            int dx = (int)roundf(sinf(beat) * 1.8f);
+            int dy = (int)roundf(-fabsf(sinf(beat * 2.0f)) * 1.5f);
+            bool altBeat = ((now / 480) % 2) == 0;
+
+            lv_color_t eyeCore = altBeat ? MINT_CORE : YEL_CORE;
+            lv_color_t eyeEdge = altBeat ? MINT_EDGE : PURP_CORE;
+            petDrawHappyArc(7 + dx,  8 + dy, eyeCore, eyeEdge);
+            petDrawHappyArc(18 + dx, 8 + dy, eyeCore, eyeEdge);
+
+            // Rosy dancing cheeks
+            petDrawCell(3 + dx, 11 + dy, CHEEK_COL); petDrawCell(4 + dx, 11 + dy, CHEEK_COL);
+            petDrawCell(21 + dx, 11 + dy, CHEEK_COL); petDrawCell(22 + dx, 11 + dy, CHEEK_COL);
+
+            // Singing / grooving mouth alternating open & wide smile on beat
+            int mx = 12 + dx;
+            int my = 13 + dy;
+            if (altBeat) {
+                petDrawCell(mx - 1, my - 1, MINT_CORE); petDrawCell(mx, my - 1, MINT_CORE); petDrawCell(mx + 1, my - 1, MINT_CORE);
+                petDrawCell(mx - 1, my,     MINT_EDGE); petDrawCell(mx + 1, my, MINT_EDGE);
+                petDrawCell(mx,     my + 1, CHEEK_COL);
+            } else {
+                petDrawCell(mx - 2, my - 1, YEL_CORE);
+                petDrawCell(mx - 1, my,     MINT_CORE);
+                petDrawCell(mx,     my,     MINT_CORE);
+                petDrawCell(mx + 1, my,     MINT_CORE);
+                petDrawCell(mx + 2, my - 1, YEL_CORE);
+            }
+
+            // Floating pixel music notes on left & right edges
+            int n1 = (int)(((now % 1400) / 1400.0f) * 6.0f);
+            int n2 = (int)((((now + 700) % 1400) / 1400.0f) * 6.0f);
+            auto drawNote = [](int x, int y, lv_color_t col) {
+                petDrawCell(x, y, col);
+                petDrawCell(x + 1, y, col);
+                petDrawCell(x + 1, y - 1, col);
+                petDrawCell(x + 1, y - 2, col);
+                petDrawCell(x + 2, y - 2, col);
+            };
+            drawNote(1,  6 - n1, YEL_CORE);
+            drawNote(22, 6 - n2, PURP_CORE);
+            break;
+        }
     }
 
     lv_obj_invalidate(pet_canvas);
@@ -2521,11 +2572,37 @@ void CompanionUI::init() {
     lv_obj_set_style_text_font(msg_popup_body, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(msg_popup_body, lv_color_hex(0xF8FAFC), 0);
     lv_obj_align(msg_popup_body, LV_ALIGN_TOP_LEFT, 2, 20);
+
+    // ==========================================
+    // MUSIC NOW-PLAYING PILL (bottom overlay while iPhone music plays)
+    // ==========================================
+    music_pill_card = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(music_pill_card, 212, 30);
+    lv_obj_align(music_pill_card, LV_ALIGN_BOTTOM_MID, 0, -10);
+    lv_obj_set_style_bg_color(music_pill_card, lv_color_hex(0x0A1322), 0);
+    lv_obj_set_style_bg_opa(music_pill_card, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(music_pill_card, lv_color_hex(0xA855F7), 0);
+    lv_obj_set_style_border_width(music_pill_card, 1, 0);
+    lv_obj_set_style_radius(music_pill_card, 14, 0);
+    lv_obj_set_style_pad_hor(music_pill_card, 10, 0);
+    lv_obj_set_style_pad_ver(music_pill_card, 4, 0);
+    lv_obj_clear_flag(music_pill_card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+
+    music_pill_lbl = lv_label_create(music_pill_card);
+    lv_label_set_text(music_pill_lbl, LV_SYMBOL_AUDIO " MUSIC PLAYING");
+    lv_label_set_long_mode(music_pill_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(music_pill_lbl, 190);
+    lv_obj_set_style_text_font(music_pill_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(music_pill_lbl, lv_color_hex(0xE9D5FF), 0);
+    lv_obj_align(music_pill_lbl, LV_ALIGN_CENTER, 0, 0);
 }
 
 void CompanionUI::showMessagePopup(const char* title, const char* body) {
     if (!msg_popup_card || !body) return;
+    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x00F0FF), 0);
     if (msg_popup_title) {
+        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x38BDF8), 0);
         lv_label_set_text(msg_popup_title, (title && title[0]) ? title : "IPHONE");
     }
     if (msg_popup_body) {
@@ -2535,6 +2612,98 @@ void CompanionUI::showMessagePopup(const char* title, const char* body) {
     lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
     lastInteractionTime = millis();
     setPetExpression(PET_CURIOUS);
+}
+
+void CompanionUI::showAppleNotification(const char* appTag, const char* title, const char* body) {
+    if (!msg_popup_card || !appTag) return;
+
+    if (strcmp(appTag, "CALL_END") == 0) {
+        msgPopupUntil = 0;
+        lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        if (isMusicDancing) setPetExpression(PET_DANCING);
+        else setPetExpression(PET_NORMAL);
+        return;
+    }
+
+    uint32_t borderHex = 0x00F0FF;
+    uint32_t titleHex  = 0x38BDF8;
+    uint32_t durationMs = 5500;
+    PetExpression reactExpr = PET_CURIOUS;
+
+    if (strcmp(appTag, "WHATSAPP") == 0) {
+        borderHex = 0x25D366; // Official WhatsApp Emerald Green
+        titleHex  = 0x4ADE80;
+        reactExpr = PET_HAPPY;
+    } else if (strcmp(appTag, "CALL") == 0) {
+        borderHex = 0x10B981;
+        titleHex  = 0xFACC15;
+        durationMs = 15000;
+        reactExpr = PET_SURPRISED;
+    } else if (strcmp(appTag, "SMS") == 0 || strcmp(appTag, "TELEGRAM") == 0) {
+        borderHex = 0x38BDF8;
+        titleHex  = 0x7DD3FC;
+        reactExpr = PET_HAPPY;
+    } else if (strcmp(appTag, "INSTAGRAM") == 0) {
+        borderHex = 0xEC4899;
+        titleHex  = 0xF472B6;
+        reactExpr = PET_LOVE;
+    }
+
+    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(borderHex), 0);
+    if (msg_popup_title) {
+        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(titleHex), 0);
+        char hdr[56];
+        if (title && title[0] && strcasecmp(title, appTag) != 0) {
+            snprintf(hdr, sizeof(hdr), "%s // %s", appTag, title);
+        } else {
+            snprintf(hdr, sizeof(hdr), "%s", appTag);
+        }
+        lv_label_set_text(msg_popup_title, hdr);
+    }
+    if (msg_popup_body) {
+        lv_label_set_text(msg_popup_body, (body && body[0]) ? body : "New notification!");
+    }
+
+    msgPopupUntil = millis() + durationMs;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+    lastInteractionTime = millis();
+    petMood = constrain(petMood + 5, 0, 100);
+    setPetExpression(reactExpr);
+}
+
+void CompanionUI::setMusicState(bool playing, const char* track, const char* artist) {
+    isMusicDancing = playing;
+    uint32_t now = millis();
+    lastInteractionTime = now;
+
+    if (playing) {
+        if (music_pill_card && music_pill_lbl) {
+            char line[96];
+            if (track && track[0] && artist && artist[0]) {
+                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s - %s", track, artist);
+            } else if (track && track[0]) {
+                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s", track);
+            } else {
+                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " DANCING TO MUSIC");
+            }
+            lv_label_set_text(music_pill_lbl, line);
+            lv_obj_clear_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+        }
+        clawdDanceUntil = now + 2000;
+        codexSuccessUntil = now + 2000;
+        setPetExpression(PET_DANCING);
+    } else {
+        if (music_pill_card) {
+            lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (currentExpression == PET_DANCING) {
+            setPetExpression(PET_HAPPY);
+        }
+    }
+}
+
+bool CompanionUI::isMusicPlaying() {
+    return isMusicDancing;
 }
 
 void CompanionUI::showChargingPopup(int percentage) {
@@ -2647,6 +2816,7 @@ const char* CompanionUI::getExpressionName(PetExpression expr) {
         case PET_SLEEPING:      return "sleeping";
         case PET_DIZZY:         return "dizzy";
         case PET_WAKING_GENTLE: return "waking";
+        case PET_DANCING:       return "dancing";
         default:                return "normal";
     }
 }
@@ -2665,6 +2835,7 @@ PetExpression CompanionUI::parseExpressionName(const char* name) {
     if (strcasecmp(name, "sleeping") == 0)  return PET_SLEEPING;
     if (strcasecmp(name, "dizzy") == 0)     return PET_DIZZY;
     if (strcasecmp(name, "waking") == 0)    return PET_WAKING_GENTLE;
+    if (strcasecmp(name, "dancing") == 0)   return PET_DANCING;
     return PET_NORMAL;
 }
 
@@ -2697,7 +2868,7 @@ void CompanionUI::triggerRemoteAction(const char* action) {
         petMood = constrain(petMood + 15, 0, 100);
         clawdDanceUntil = now + 3200;
         codexSuccessUntil = now + 3200;
-        setPetExpression(PET_HAPPY);
+        setPetExpression(PET_DANCING);
     }
 }
 
@@ -3373,6 +3544,19 @@ void CompanionUI::tick() {
         } else if (currentExpression == PET_SAD && exprAge > 5000) {
             petMood = constrain(petMood + 15, 0, 100);
             setPetExpression(PET_NORMAL);
+        } else if (currentExpression == PET_DANCING && !isMusicDancing && exprAge > 4000) {
+            setPetExpression(PET_HAPPY);
+        }
+
+        // Keep grooving smoothly while iPhone music is playing!
+        if (isMusicDancing) {
+            lastInteractionTime = now;
+            clawdDanceUntil = now + 600;
+            codexSuccessUntil = now + 600;
+            if (currentExpression == PET_NORMAL || currentExpression == PET_BORED ||
+                currentExpression == PET_SLEEPY || currentExpression == PET_SLEEPING) {
+                setPetExpression(PET_DANCING);
+            }
         }
 
         // 4. Lay-Down Sleep (side/back -> drowsy at 5s, deep sleep at 9s) & Circadian Day/Night Lifecycle

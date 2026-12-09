@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include "config.h"
 #include "PowerManager.h"
 #include "DisplayManager.h"
@@ -18,6 +19,29 @@ static uint32_t lastSensorCheck = 0;
 static uint32_t lastBleStatePush = 0;
 static uint32_t lastLowBatAlert = 0;
 
+// Persistent iPhone Activity Reaction Settings (saved in NVS)
+static bool reactToMusic = true;
+static bool reactToNotif = true;
+static bool reactToCall  = true;
+
+static void loadReactionConfig() {
+    Preferences p;
+    p.begin("buddy_cfg", true);
+    reactToMusic = p.getBool("r_music", true);
+    reactToNotif = p.getBool("r_notif", true);
+    reactToCall  = p.getBool("r_call", true);
+    p.end();
+}
+
+static void saveReactionConfig() {
+    Preferences p;
+    p.begin("buddy_cfg", false);
+    p.putBool("r_music", reactToMusic);
+    p.putBool("r_notif", reactToNotif);
+    p.putBool("r_call", reactToCall);
+    p.end();
+}
+
 static void sendBuddyStateToPhone() {
     if (!BLEManager::isConnected()) return;
     BLEManager::sendState(
@@ -28,7 +52,11 @@ static void sendBuddyStateToPhone() {
         (int)CompanionUI::getCurrentTab(),
         PowerManager::getBrightness(),
         NetworkManager::isConnected(),
-        NetworkManager::getSSID()
+        NetworkManager::getSSID(),
+        CompanionUI::isMusicPlaying(),
+        reactToMusic,
+        reactToNotif,
+        reactToCall
     );
 }
 
@@ -87,6 +115,36 @@ static void handlePendingBLECommands() {
                 sendBuddyStateToPhone();
                 break;
 
+            case BLE_CMD_MUSIC_STATE: {
+                bool playing = (cmd.intVal == 1);
+                if (reactToMusic || !playing) {
+                    CompanionUI::setMusicState(playing, cmd.arg1, cmd.arg2);
+                    sendBuddyStateToPhone();
+                }
+                break;
+            }
+
+            case BLE_CMD_APPLE_NOTIF: {
+                bool isCall = (cmd.intVal == 1 || strcmp(cmd.arg1, "CALL") == 0 || strcmp(cmd.arg1, "CALL_END") == 0);
+                if ((isCall && reactToCall) || (!isCall && reactToNotif)) {
+                    CompanionUI::showAppleNotification(cmd.arg1, cmd.arg2, cmd.arg3);
+                    sendBuddyStateToPhone();
+                }
+                break;
+            }
+
+            case BLE_CMD_REACTION_CFG: {
+                if (cmd.intVal >= 0)  reactToMusic = (cmd.intVal == 1);
+                if (cmd.intVal2 >= 0) reactToNotif = (cmd.intVal2 == 1);
+                if (cmd.intVal3 >= 0) reactToCall  = (cmd.intVal3 == 1);
+                saveReactionConfig();
+                if (!reactToMusic && CompanionUI::isMusicPlaying()) {
+                    CompanionUI::setMusicState(false, "", "");
+                }
+                sendBuddyStateToPhone();
+                break;
+            }
+
             case BLE_CMD_POWER_OFF:
                 performGracefulShutdown();
                 break;
@@ -104,6 +162,7 @@ static void handlePendingBLECommands() {
 void setup() {
     // 1. Immediately latch hardware power to stay ON when running on battery!
     PowerManager::init();
+    loadReactionConfig();
 
     Serial.begin(115200);
     delay(200);
@@ -128,7 +187,7 @@ void setup() {
         Serial.println("[IMU] SensorLib QMI8658 begin failed!");
     }
 
-    // 4. Network (Wi-Fi, NTP, OTA) & Bluetooth Low Energy (BLE)
+    // 4. Network (Wi-Fi, NTP, OTA) & Bluetooth Low Energy (BLE + Apple ANCS/AMS)
     NetworkManager::init([](const char* title, const char* msg) {
         BLEManager::enqueueMessage(title, msg);
     });
@@ -137,7 +196,7 @@ void setup() {
     // 5. Initialize Display, LVGL & CST816T Touch via DriveBus
     DisplayManager::init();
 
-    // 6. Build Multi-Page Dashboard UI (Watch, Pet, Home, Game)
+    // 6. Build Multi-Page Dashboard UI (Radar, Watch, Pet, Clawd, Codex)
     CompanionUI::init();
 }
 
@@ -157,7 +216,7 @@ void loop() {
         CompanionUI::nextTab();
     }
 
-    // 0.5 Process incoming iPhone BLE commands safely on Core 1 (LVGL thread)
+    // 0.5 Process incoming iPhone BLE / ANCS / AMS commands safely on Core 1 (LVGL thread)
     handlePendingBLECommands();
 
     // 1. Handle LVGL rendering, touches, and tab switches

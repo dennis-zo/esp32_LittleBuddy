@@ -14,6 +14,8 @@ struct DiscoveredDevice: Identifiable, Equatable {
 }
 
 final class BLEController: NSObject, ObservableObject {
+    static weak var shared: BLEController?
+
     static let serviceUUID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
     static let rxUUID      = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
     static let txUUID      = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -50,6 +52,7 @@ final class BLEController: NSObject, ObservableObject {
     init(reactions: ReactionEngine) {
         self.reactions = reactions
         super.init()
+        Self.shared = self
         self.centralManager = CBCentralManager(delegate: self, queue: .main)
     }
 
@@ -139,7 +142,7 @@ final class BLEController: NSObject, ObservableObject {
                 state.expression = .surprised
             case "dance":
                 state.mood = min(100, state.mood + 15)
-                state.expression = .happy
+                state.expression = .dancing
             case "wake":
                 state.expression = .waking
             case "sleep":
@@ -150,6 +153,33 @@ final class BLEController: NSObject, ObservableObject {
             return
         }
         sendJSON(["cmd": "act", "val": action])
+    }
+
+    func sendReactionConfig(music: Bool, notif: Bool, call: Bool) {
+        state.reactToMusic = music
+        state.reactToNotif = notif
+        state.reactToCall = call
+        if demoMode { return }
+        sendJSON(["cmd": "cfg", "music": music, "notif": notif, "call": call])
+    }
+
+    func sendTestReaction(_ kind: String) {
+        reactions.triggerHaptic(style: .medium)
+        if demoMode {
+            if kind == "music_on" {
+                state.musicPlaying = true
+                state.expression = .dancing
+            } else if kind == "music_off" {
+                state.musicPlaying = false
+                state.expression = .happy
+            } else if kind == "whatsapp" {
+                state.expression = .happy
+            } else if kind == "call" {
+                state.expression = .surprised
+            }
+            return
+        }
+        sendJSON(["cmd": "test", "val": kind])
     }
 
     func sendTab(_ tab: BuddyTab) {
@@ -253,6 +283,12 @@ final class BLEController: NSObject, ObservableObject {
             if let bright = json["bright"] as? Int { state.brightness = bright }
             if let wifi = json["wifi"] as? Bool { state.wifiConnected = wifi }
             if let ssid = json["ssid"] as? String { state.wifiSSID = ssid }
+            if let ancs = json["ancs"] as? Bool { state.ancsReady = ancs }
+            if let ams = json["ams"] as? Bool { state.amsReady = ams }
+            if let music = json["music"] as? Bool { state.musicPlaying = music }
+            if let rm = json["rMusic"] as? Bool { state.reactToMusic = rm }
+            if let rn = json["rNotif"] as? Bool { state.reactToNotif = rn }
+            if let rc = json["rCall"] as? Bool { state.reactToCall = rc }
         } else if type == "event" {
             let name = json["name"] as? String ?? "unknown"
             let mood = json["mood"] as? Int ?? state.mood
