@@ -368,13 +368,17 @@ void BLEManager::parsePayload(const String& val) {
                 if (strcmp(cmdStr, "test") == 0 && doc["val"].is<const char*>()) {
                     const char* tv = doc["val"];
                     if (strcmp(tv, "music_on") == 0) {
-                        enqueueMusicState(true, "Cyber Groove", "iPhone Music");
+                        enqueueMusicState(true, "Rock Groove", "iPhone Music");
                     } else if (strcmp(tv, "music_off") == 0) {
                         enqueueMusicState(false, "", "");
                     } else if (strcmp(tv, "whatsapp") == 0) {
                         enqueueAppleNotif(4, "WHATSAPP", "WhatsApp", "New message on iPhone!");
                     } else if (strcmp(tv, "call") == 0) {
                         enqueueAppleNotif(1, "CALL", "Incoming Call", "Ringing on iPhone...");
+                    } else if (strcmp(tv, "call_end") == 0) {
+                        enqueueAppleNotif(1, "CALL_END", "", "");
+                    } else if (strcmp(tv, "missed_call") == 0) {
+                        enqueueAppleNotif(2, "MISSED_CALL", "Missed Call", "Unanswered call on iPhone");
                     }
                     return;
                 }

@@ -125,7 +125,10 @@ static void handlePendingBLECommands() {
             }
 
             case BLE_CMD_APPLE_NOTIF: {
-                bool isCall = (cmd.intVal == 1 || strcmp(cmd.arg1, "CALL") == 0 || strcmp(cmd.arg1, "CALL_END") == 0);
+                bool isCall = (cmd.intVal == 1 || cmd.intVal == 2 ||
+                               strcmp(cmd.arg1, "CALL") == 0 ||
+                               strcmp(cmd.arg1, "CALL_END") == 0 ||
+                               strcmp(cmd.arg1, "MISSED_CALL") == 0);
                 if ((isCall && reactToCall) || (!isCall && reactToNotif)) {
                     CompanionUI::showAppleNotification(cmd.arg1, cmd.arg2, cmd.arg3);
                     sendBuddyStateToPhone();

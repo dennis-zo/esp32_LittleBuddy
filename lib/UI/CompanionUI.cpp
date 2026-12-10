@@ -155,16 +155,34 @@ static int chargePopupBasePct      = 50;
 static bool prevChargingInit       = false;
 static bool prevChargingState      = false;
 
-// Incoming Phone/MQTT Message Toast Popup (on lv_layer_top, auto-hides after 4.5s)
+// Incoming Phone/MQTT Message Toast Popup (on lv_layer_top)
 static lv_obj_t *msg_popup_card    = nullptr;
 static lv_obj_t *msg_popup_title   = nullptr;
 static lv_obj_t *msg_popup_body    = nullptr;
 static uint32_t msgPopupUntil      = 0;
+static bool msgPopupPersistent     = false;
+
+// Alert state restoration (10s message alert, continuous call ringing, missed call banner)
+static PetExpression prevExprBeforeAlert = PET_NORMAL;
+static uint16_t prevTabBeforeAlert       = 2;
+static bool hasSavedAlertState           = false;
+static bool alertIsWhatsApp              = false;
+static bool isCallRinging                = false;
+static uint32_t alertRestoreAtMs         = 0;
 
 // Music Now-Playing Pill (on lv_layer_top, visible while iPhone music is playing)
 static lv_obj_t *music_pill_card   = nullptr;
 static lv_obj_t *music_pill_lbl    = nullptr;
 static bool isMusicDancing         = false;
+
+static void dismissPersistentBannerIfAny() {
+    if (msgPopupPersistent && msg_popup_card) {
+        msgPopupPersistent = false;
+        msgPopupUntil = 0;
+        lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+    }
+}
 
 // Watch mini pet widgets
 static lv_obj_t *watch_pet_eye_l;
@@ -320,6 +338,7 @@ static void pet_touch_cb(lv_event_t * e) {
     if (indev) lv_indev_get_point(indev, &pt);
 
     if (code == LV_EVENT_PRESSED) {
+        dismissPersistentBannerIfAny();
         touchStartPt = pt;
         touchLastPt  = pt;
         touchStartMs = now;
@@ -1516,6 +1535,11 @@ static void renderPetPixelFace(uint32_t now) {
     const lv_color_t PURP_CORE  = lv_color_hex(0xA78BFA);
     const lv_color_t PURP_EDGE  = lv_color_hex(0x6D28D9);
     const lv_color_t YEL_CORE   = lv_color_hex(0x7CFCE8);
+    const lv_color_t GOLD_CORE  = lv_color_hex(0xFACC15);
+    const lv_color_t WA_GREEN   = lv_color_hex(0x4ADE80);
+    const lv_color_t WA_DARK    = lv_color_hex(0x16A34A);
+    const lv_color_t WHITE_HI   = lv_color_hex(0xF8FAFC);
+    const lv_color_t ORANGE_HI  = lv_color_hex(0xFB923C);
 
     // Subtle gaze & pupil offsets mapped to pixel grid cells
     float gxCell = constrain(petSmoothX / 10.0f, -1.6f, 1.6f);
@@ -1762,48 +1786,261 @@ static void renderPetPixelFace(uint32_t now) {
         }
 
         case PET_DANCING: {
-            // Rhythmic 120 BPM dance sway + joyful bouncing eyes + singing mouth + floating pixel music notes!
+            // 5 rotating music dance routines (cycles automatically every 5.5 seconds!)
+            int danceMode = (int)((now / 5500) % 5);
             float beat = now * 0.0085f;
-            int dx = (int)roundf(sinf(beat) * 1.8f);
-            int dy = (int)roundf(-fabsf(sinf(beat * 2.0f)) * 1.5f);
-            bool altBeat = ((now / 480) % 2) == 0;
+            int dx = (int)roundf(sinf(beat) * 1.6f);
+            int dy = (int)roundf(-fabsf(sinf(beat * 2.0f)) * 1.4f);
+            bool altBeat = ((now / 460) % 2) == 0;
 
-            lv_color_t eyeCore = altBeat ? MINT_CORE : YEL_CORE;
-            lv_color_t eyeEdge = altBeat ? MINT_EDGE : PURP_CORE;
-            petDrawHappyArc(7 + dx,  8 + dy, eyeCore, eyeEdge);
-            petDrawHappyArc(18 + dx, 8 + dy, eyeCore, eyeEdge);
+            if (danceMode == 0) {
+                // MODE 0: Classic Groove (bouncing happy eyes + floating pixel music notes)
+                lv_color_t eyeCore = altBeat ? MINT_CORE : GOLD_CORE;
+                lv_color_t eyeEdge = altBeat ? MINT_EDGE : PURP_CORE;
+                petDrawHappyArc(7 + dx,  8 + dy, eyeCore, eyeEdge);
+                petDrawHappyArc(18 + dx, 8 + dy, eyeCore, eyeEdge);
+                petDrawCell(3 + dx, 11 + dy, CHEEK_COL); petDrawCell(4 + dx, 11 + dy, CHEEK_COL);
+                petDrawCell(21 + dx, 11 + dy, CHEEK_COL); petDrawCell(22 + dx, 11 + dy, CHEEK_COL);
 
-            // Rosy dancing cheeks
-            petDrawCell(3 + dx, 11 + dy, CHEEK_COL); petDrawCell(4 + dx, 11 + dy, CHEEK_COL);
-            petDrawCell(21 + dx, 11 + dy, CHEEK_COL); petDrawCell(22 + dx, 11 + dy, CHEEK_COL);
+                int mx = 12 + dx, my = 13 + dy;
+                if (altBeat) {
+                    petDrawCell(mx - 1, my - 1, MINT_CORE); petDrawCell(mx, my - 1, MINT_CORE); petDrawCell(mx + 1, my - 1, MINT_CORE);
+                    petDrawCell(mx - 1, my,     MINT_EDGE); petDrawCell(mx + 1, my, MINT_EDGE);
+                    petDrawCell(mx,     my + 1, CHEEK_COL);
+                } else {
+                    petDrawCell(mx - 2, my - 1, GOLD_CORE);
+                    petDrawCell(mx - 1, my,     MINT_CORE); petDrawCell(mx, my, MINT_CORE); petDrawCell(mx + 1, my, MINT_CORE);
+                    petDrawCell(mx + 2, my - 1, GOLD_CORE);
+                }
+                int n1 = (int)(((now % 1400) / 1400.0f) * 6.0f);
+                int n2 = (int)((((now + 700) % 1400) / 1400.0f) * 6.0f);
+                auto drawNote = [](int x, int y, lv_color_t col) {
+                    petDrawCell(x, y, col); petDrawCell(x + 1, y, col);
+                    petDrawCell(x + 1, y - 1, col); petDrawCell(x + 1, y - 2, col); petDrawCell(x + 2, y - 2, col);
+                };
+                drawNote(1,  6 - n1, GOLD_CORE);
+                drawNote(22, 6 - n2, PURP_CORE);
 
-            // Singing / grooving mouth alternating open & wide smile on beat
-            int mx = 12 + dx;
-            int my = 13 + dy;
-            if (altBeat) {
-                petDrawCell(mx - 1, my - 1, MINT_CORE); petDrawCell(mx, my - 1, MINT_CORE); petDrawCell(mx + 1, my - 1, MINT_CORE);
-                petDrawCell(mx - 1, my,     MINT_EDGE); petDrawCell(mx + 1, my, MINT_EDGE);
-                petDrawCell(mx,     my + 1, CHEEK_COL);
+            } else if (danceMode == 1) {
+                // MODE 1: Karaoke Singing with Pixel Microphone!
+                int sx = (int)roundf(sinf(beat * 0.9f) * 1.0f);
+                int sy = (int)roundf(-fabsf(sinf(beat * 1.8f)) * 1.0f);
+                petDrawHappyArc(5 + sx,  7 + sy, MINT_CORE, MINT_EDGE);
+                petDrawHappyArc(13 + sx, 7 + sy, MINT_CORE, MINT_EDGE);
+                petDrawCell(2 + sx, 10 + sy, CHEEK_COL); petDrawCell(15 + sx, 10 + sy, CHEEK_COL);
+
+                // Animated singing mouth ('O' on vocal beat, 'o' off beat)
+                int mx = 9 + sx, my = 12 + sy;
+                if (altBeat) {
+                    petDrawCell(mx - 1, my - 1, PINK_CORE); petDrawCell(mx, my - 1, PINK_CORE); petDrawCell(mx + 1, my - 1, PINK_CORE);
+                    petDrawCell(mx - 1, my,     PINK_CORE); petDrawCell(mx + 1, my, PINK_CORE);
+                    petDrawCell(mx - 1, my + 1, PINK_CORE); petDrawCell(mx, my + 1, PINK_CORE); petDrawCell(mx + 1, my + 1, PINK_CORE);
+                } else {
+                    petDrawCell(mx, my - 1, PINK_CORE);
+                    petDrawCell(mx - 1, my, PINK_CORE); petDrawCell(mx + 1, my, PINK_CORE);
+                    petDrawCell(mx, my + 1, PINK_CORE);
+                }
+
+                // Glowing pixel microphone on the right (bobbing with singing!)
+                int mcy = (altBeat ? 0 : 1);
+                // Round mesh head (x=19..22, y=6..9)
+                petDrawCell(20, 5 + mcy, WHITE_HI); petDrawCell(21, 5 + mcy, WHITE_HI);
+                petDrawCell(19, 6 + mcy, BLUE_CORE); petDrawCell(20, 6 + mcy, WHITE_HI); petDrawCell(21, 6 + mcy, BLUE_CORE); petDrawCell(22, 6 + mcy, WHITE_HI);
+                petDrawCell(19, 7 + mcy, WHITE_HI); petDrawCell(20, 7 + mcy, BLUE_CORE); petDrawCell(21, 7 + mcy, WHITE_HI); petDrawCell(22, 7 + mcy, BLUE_CORE);
+                petDrawCell(20, 8 + mcy, GOLD_CORE); petDrawCell(21, 8 + mcy, GOLD_CORE); // gold ring collar
+                // Mic handle
+                petDrawCell(20, 9 + mcy,  PURP_CORE); petDrawCell(21, 9 + mcy,  PURP_EDGE);
+                petDrawCell(20, 10 + mcy, PURP_CORE); petDrawCell(21, 10 + mcy, PURP_EDGE);
+                petDrawCell(19, 11 + mcy, PURP_CORE); petDrawCell(20, 11 + mcy, PURP_EDGE);
+                petDrawCell(19, 12 + mcy, PURP_CORE); petDrawCell(20, 12 + mcy, PURP_EDGE);
+                petDrawCell(18, 13 + mcy, PURP_EDGE); petDrawCell(19, 13 + mcy, PURP_EDGE);
+                // Sound waves / music sparkle floating above mic
+                if (altBeat) {
+                    petDrawCell(17, 4, GOLD_CORE); petDrawCell(24, 4, GOLD_CORE);
+                    petDrawCell(23, 2, PINK_CORE); petDrawCell(24, 2, PINK_CORE); petDrawCell(24, 1, PINK_CORE);
+                } else {
+                    petDrawCell(18, 3, MINT_CORE); petDrawCell(23, 3, GOLD_CORE);
+                }
+
+            } else if (danceMode == 2) {
+                // MODE 2: Rock & Roll Headbang + Pixel Rock-On Hand (Horns)!
+                int headY = (int)roundf(sinf(now * 0.021f) * 1.6f);
+                int handY = (int)roundf(-fabsf(sinf(now * 0.015f)) * 2.0f);
+                lv_color_t rockEye = altBeat ? ORANGE_HI : RED_CORE;
+                // Fierce rocking angled eyes (shifted slightly left for rock hand on right)
+                petDrawRoundEye(5.0f,  7.5f + headY, 2.8f, 2.6f, 0.4f, 0.0f, 1.0f, rockEye, GOLD_CORE, 1, 0, false);
+                petDrawRoundEye(12.0f, 7.5f + headY, 2.8f, 2.6f, 0.4f, 0.0f, 1.0f, rockEye, GOLD_CORE, 1, 0, true);
+                // Wide rock-shout mouth!
+                int my = 12 + headY;
+                petDrawCell(6, my, GOLD_CORE); petDrawCell(7, my, WHITE_HI); petDrawCell(8, my, WHITE_HI); petDrawCell(9, my, WHITE_HI); petDrawCell(10, my, GOLD_CORE);
+                petDrawCell(6, my + 1, RED_CORE); petDrawCell(7, my + 1, RED_CORE); petDrawCell(8, my + 1, CHEEK_COL); petDrawCell(9, my + 1, RED_CORE); petDrawCell(10, my + 1, RED_CORE);
+                petDrawCell(7, my + 2, RED_EDGE); petDrawCell(8, my + 2, RED_EDGE); petDrawCell(9, my + 2, RED_EDGE);
+
+                // Pixel Rock-On Hand (Horns) pumping on right (x=17..23)
+                int hy = 6 + handY;
+                // Index finger (up)
+                petDrawCell(18, hy - 3, GOLD_CORE); petDrawCell(18, hy - 2, GOLD_CORE); petDrawCell(18, hy - 1, ORANGE_HI); petDrawCell(18, hy, ORANGE_HI);
+                // Pinky finger (up)
+                petDrawCell(22, hy - 3, GOLD_CORE); petDrawCell(22, hy - 2, GOLD_CORE); petDrawCell(22, hy - 1, ORANGE_HI); petDrawCell(22, hy, ORANGE_HI);
+                // Curled middle + ring fingers
+                petDrawCell(19, hy, RED_CORE); petDrawCell(20, hy, RED_CORE); petDrawCell(21, hy, RED_CORE);
+                // Thumb out left + palm
+                petDrawCell(17, hy + 1, GOLD_CORE);
+                petDrawCell(18, hy + 1, ORANGE_HI); petDrawCell(19, hy + 1, ORANGE_HI); petDrawCell(20, hy + 1, ORANGE_HI); petDrawCell(21, hy + 1, ORANGE_HI); petDrawCell(22, hy + 1, ORANGE_HI);
+                petDrawCell(18, hy + 2, ORANGE_HI); petDrawCell(19, hy + 2, ORANGE_HI); petDrawCell(20, hy + 2, ORANGE_HI); petDrawCell(21, hy + 2, ORANGE_HI); petDrawCell(22, hy + 2, ORANGE_HI);
+                petDrawCell(19, hy + 3, RED_EDGE);  petDrawCell(20, hy + 3, RED_EDGE);  petDrawCell(21, hy + 3, RED_EDGE);
+                petDrawCell(19, hy + 4, RED_EDGE);  petDrawCell(20, hy + 4, RED_EDGE);  petDrawCell(21, hy + 4, RED_EDGE);
+                // Rock lightning sparks
+                if (altBeat) {
+                    petDrawCell(16, 2, GOLD_CORE); petDrawCell(24, 2, WHITE_HI);
+                    petDrawCell(20, 1, RED_CORE);
+                } else {
+                    petDrawCell(17, 1, WHITE_HI); petDrawCell(23, 1, GOLD_CORE);
+                }
+
+            } else if (danceMode == 3) {
+                // MODE 3: DJ Headphones + Animated Equalizer Sunglasses Visor!
+                int nod = altBeat ? 0 : 1;
+                // Headphones headband across top
+                for (int x = 4; x <= 21; x++) {
+                    petDrawCell(x, 1 + (x < 6 || x > 19 ? 1 : 0), PURP_CORE);
+                }
+                // Bass-pulsing earcups on left & right
+                lv_color_t cupCol = altBeat ? MINT_CORE : PURP_CORE;
+                for (int y = 4; y <= 10; y++) {
+                    petDrawCell(1, y, PURP_EDGE); petDrawCell(2, y, cupCol);
+                    petDrawCell(23, y, cupCol);   petDrawCell(24, y, PURP_EDGE);
+                }
+                // Cool visor frame (x=4..21, y=5..10)
+                for (int x = 4; x <= 21; x++) {
+                    petDrawCell(x, 5 + nod, BLUE_EDGE);
+                    petDrawCell(x, 10 + nod, BLUE_EDGE);
+                }
+                // 6 bouncing EQ spectrum bars inside the sunglasses!
+                lv_color_t barCols[6] = { MINT_CORE, BLUE_CORE, PURP_CORE, PINK_CORE, GOLD_CORE, WA_GREEN };
+                for (int b = 0; b < 6; b++) {
+                    int h = 1 + (int)((sinf(now * 0.014f + b * 1.35f) * 0.5f + 0.5f) * 3.9f);
+                    int bx = 5 + b * 3;
+                    for (int k = 0; k < h; k++) {
+                        petDrawCell(bx,     9 + nod - k, barCols[b]);
+                        petDrawCell(bx + 1, 9 + nod - k, barCols[b]);
+                    }
+                }
+                // Cool DJ smile
+                petDrawCell(10, 13 + nod, MINT_EDGE);
+                petDrawCell(11, 14 + nod, MINT_CORE); petDrawCell(12, 14 + nod, MINT_CORE); petDrawCell(13, 14 + nod, MINT_CORE);
+                petDrawCell(14, 13 + nod, MINT_CORE); petDrawCell(15, 13 + nod, GOLD_CORE);
+
             } else {
-                petDrawCell(mx - 2, my - 1, YEL_CORE);
-                petDrawCell(mx - 1, my,     MINT_CORE);
-                petDrawCell(mx,     my,     MINT_CORE);
-                petDrawCell(mx + 1, my,     MINT_CORE);
-                petDrawCell(mx + 2, my - 1, YEL_CORE);
+                // MODE 4: Disco Star Party (flashing star eyes + corner disco sparkles!)
+                int jy = (int)roundf(-fabsf(sinf(now * 0.016f)) * 1.5f);
+                lv_color_t s1 = altBeat ? GOLD_CORE : PINK_CORE;
+                lv_color_t s2 = altBeat ? MINT_CORE : GOLD_CORE;
+                auto drawStar = [&](int cx, int cy, lv_color_t core, lv_color_t tip) {
+                    petDrawCell(cx, cy, WHITE_HI);
+                    petDrawCell(cx - 1, cy, core); petDrawCell(cx + 1, cy, core);
+                    petDrawCell(cx, cy - 1, core); petDrawCell(cx, cy + 1, core);
+                    petDrawCell(cx - 2, cy, tip);  petDrawCell(cx + 2, cy, tip);
+                    petDrawCell(cx, cy - 2, tip);  petDrawCell(cx, cy + 2, tip);
+                    petDrawCell(cx - 1, cy - 1, tip); petDrawCell(cx + 1, cy - 1, tip);
+                    petDrawCell(cx - 1, cy + 1, tip); petDrawCell(cx + 1, cy + 1, tip);
+                };
+                drawStar(7,  8 + jy, s1, PURP_CORE);
+                drawStar(18, 8 + jy, s2, BLUE_CORE);
+                // Big party grin
+                petDrawCell(9,  13 + jy, PINK_CORE); petDrawCell(10, 14 + jy, MINT_CORE);
+                petDrawCell(11, 14 + jy, MINT_CORE); petDrawCell(12, 14 + jy, MINT_CORE);
+                petDrawCell(13, 14 + jy, MINT_CORE); petDrawCell(14, 14 + jy, MINT_CORE);
+                petDrawCell(15, 13 + jy, PINK_CORE);
+                // Corner disco sparkles
+                int sp = (now / 220) % 4;
+                petDrawCell(1, 2, (sp == 0) ? GOLD_CORE : PURP_EDGE);
+                petDrawCell(24, 2, (sp == 1) ? PINK_CORE : MINT_EDGE);
+                petDrawCell(1, 15, (sp == 2) ? MINT_CORE : GOLD_CORE);
+                petDrawCell(24, 15, (sp == 3) ? GOLD_CORE : PINK_CORE);
+            }
+            break;
+        }
+
+        case PET_MAIL_ALERT: {
+            // Excited attention-grabbing face on the left looking right at a BOUNCING PIXEL ENVELOPE!
+            int bounce = ((now / 260) % 2 == 0) ? 0 : 1;
+            bool blinkBang = ((now / 320) % 2 == 0);
+            lv_color_t envBorder = alertIsWhatsApp ? WA_GREEN : GOLD_CORE;
+            lv_color_t envFlap   = alertIsWhatsApp ? WHITE_HI : MINT_CORE;
+            lv_color_t eyeCol    = alertIsWhatsApp ? WA_GREEN : MINT_CORE;
+
+            // Eager eyes shifted left, looking right toward the envelope!
+            petDrawRoundEye(4.8f,  9.5f, 2.7f, 3.0f, 1.0f, -0.2f, 1.0f, eyeCol, MINT_EDGE, 0, 0, false);
+            petDrawRoundEye(11.2f, 9.5f, 2.7f, 3.0f, 1.0f, -0.2f, 1.0f, eyeCol, MINT_EDGE, 0, 0, true);
+            // Cute excited 'o' / smile mouth
+            petDrawCell(7, 14, eyeCol); petDrawCell(8, 15, eyeCol); petDrawCell(9, 14, eyeCol);
+
+            // Big crisp 9x6 pixel envelope (x=15..23, y=7..12 + bounce)
+            int ex = 15;
+            int ey = 7 + bounce;
+            for (int x = ex; x <= ex + 8; x++) {
+                petDrawCell(x, ey,     envBorder);
+                petDrawCell(x, ey + 5, envBorder);
+            }
+            for (int y = ey + 1; y <= ey + 4; y++) {
+                petDrawCell(ex,     y, envBorder);
+                petDrawCell(ex + 8, y, envBorder);
+            }
+            // Envelope V-flap inside
+            petDrawCell(ex + 1, ey + 1, envFlap); petDrawCell(ex + 7, ey + 1, envFlap);
+            petDrawCell(ex + 2, ey + 2, envFlap); petDrawCell(ex + 6, ey + 2, envFlap);
+            petDrawCell(ex + 3, ey + 3, envFlap); petDrawCell(ex + 5, ey + 3, envFlap);
+            petDrawCell(ex + 4, ey + 3, WHITE_HI);
+
+            // Blinking exclamation mark '!' above envelope to grab attention!
+            if (blinkBang) {
+                petDrawCell(ex + 4, ey - 4, GOLD_CORE);
+                petDrawCell(ex + 4, ey - 3, GOLD_CORE);
+                petDrawCell(ex + 4, ey - 1, WHITE_HI);
+            }
+            break;
+        }
+
+        case PET_CALL_RINGING: {
+            // Wide-eyed alert face + FAST-SHAKING PIXEL TELEPHONE HANDSET + pulsing ring waves!
+            int shakeX = ((now / 85) % 2 == 0) ? 0 : 1;
+            int ringStep = (now / 220) % 3;
+
+            // Alert wide eyes looking at the ringing phone
+            petDrawRoundEye(4.8f,  9.5f, 2.8f, 3.1f, 0.9f, 0.0f, 0.9f, WA_GREEN, MINT_CORE, 0, 0, false);
+            petDrawRoundEye(11.2f, 9.5f, 2.8f, 3.1f, 0.9f, 0.0f, 0.9f, WA_GREEN, MINT_CORE, 0, 0, true);
+            // Pulsing alert mouth
+            if (ringStep == 0) {
+                petDrawCell(7, 14, GOLD_CORE); petDrawCell(8, 14, GOLD_CORE); petDrawCell(9, 14, GOLD_CORE);
+            } else {
+                petDrawCell(8, 13, GOLD_CORE);
+                petDrawCell(7, 14, GOLD_CORE); petDrawCell(9, 14, GOLD_CORE);
+                petDrawCell(8, 15, GOLD_CORE);
             }
 
-            // Floating pixel music notes on left & right edges
-            int n1 = (int)(((now % 1400) / 1400.0f) * 6.0f);
-            int n2 = (int)((((now + 700) % 1400) / 1400.0f) * 6.0f);
-            auto drawNote = [](int x, int y, lv_color_t col) {
-                petDrawCell(x, y, col);
-                petDrawCell(x + 1, y, col);
-                petDrawCell(x + 1, y - 1, col);
-                petDrawCell(x + 1, y - 2, col);
-                petDrawCell(x + 2, y - 2, col);
-            };
-            drawNote(1,  6 - n1, YEL_CORE);
-            drawNote(22, 6 - n2, PURP_CORE);
+            // Shaking classic Pixel Telephone Handset on right (x=15..24, y=7..14)
+            int px = 16 + shakeX;
+            int py = 8;
+            // Top earpiece
+            petDrawCell(px,     py,     WA_GREEN); petDrawCell(px + 1, py,     WHITE_HI); petDrawCell(px + 2, py,     WA_GREEN);
+            petDrawCell(px,     py + 1, WA_DARK);  petDrawCell(px + 1, py + 1, WA_GREEN);
+            // Diagonal handset handle
+            petDrawCell(px + 2, py + 1, WA_GREEN);
+            petDrawCell(px + 2, py + 2, WA_GREEN); petDrawCell(px + 3, py + 2, WA_DARK);
+            petDrawCell(px + 3, py + 3, WA_GREEN); petDrawCell(px + 4, py + 3, WA_GREEN);
+            // Bottom mouthpiece
+            petDrawCell(px + 4, py + 4, WA_GREEN); petDrawCell(px + 5, py + 4, WHITE_HI); petDrawCell(px + 6, py + 4, WA_GREEN);
+            petDrawCell(px + 5, py + 5, WA_GREEN); petDrawCell(px + 6, py + 5, WA_DARK);
+
+            // Animated ringing sound waves above the handset!
+            if (ringStep >= 1) {
+                petDrawCell(18, 6, GOLD_CORE); petDrawCell(19, 5, GOLD_CORE); petDrawCell(20, 5, GOLD_CORE); petDrawCell(21, 6, GOLD_CORE);
+            }
+            if (ringStep == 2) {
+                petDrawCell(17, 5, ORANGE_HI); petDrawCell(18, 4, ORANGE_HI); petDrawCell(19, 3, ORANGE_HI);
+                petDrawCell(20, 3, ORANGE_HI); petDrawCell(21, 4, ORANGE_HI); petDrawCell(22, 5, ORANGE_HI);
+            }
             break;
         }
     }
@@ -2545,19 +2782,25 @@ void CompanionUI::init() {
     lv_obj_align(pop_lbl, LV_ALIGN_BOTTOM_MID, 0, -14);
 
     // ==========================================
-    // MESSAGE / NOTIFICATION TOAST OVERLAY (4.5s auto-dismiss on lv_layer_top)
+    // MESSAGE / NOTIFICATION TOAST OVERLAY (compact top card so face stays visible!)
     // ==========================================
     msg_popup_card = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(msg_popup_card, 212, 92);
-    lv_obj_align(msg_popup_card, LV_ALIGN_TOP_MID, 0, 16);
+    lv_obj_set_size(msg_popup_card, 218, 62);
+    lv_obj_align(msg_popup_card, LV_ALIGN_TOP_MID, 0, 8);
     lv_obj_set_style_bg_color(msg_popup_card, lv_color_hex(0x07101C), 0);
     lv_obj_set_style_bg_opa(msg_popup_card, LV_OPA_90, 0);
     lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x00F0FF), 0);
     lv_obj_set_style_border_width(msg_popup_card, 2, 0);
-    lv_obj_set_style_radius(msg_popup_card, 16, 0);
-    lv_obj_set_style_pad_all(msg_popup_card, 10, 0);
+    lv_obj_set_style_radius(msg_popup_card, 14, 0);
+    lv_obj_set_style_pad_hor(msg_popup_card, 10, 0);
+    lv_obj_set_style_pad_ver(msg_popup_card, 6, 0);
     lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(msg_popup_card, [](lv_event_t *e) {
+        if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+            dismissPersistentBannerIfAny();
+        }
+    }, LV_EVENT_CLICKED, nullptr);
 
     msg_popup_title = lv_label_create(msg_popup_card);
     lv_label_set_text(msg_popup_title, "IPHONE");
@@ -2567,11 +2810,11 @@ void CompanionUI::init() {
 
     msg_popup_body = lv_label_create(msg_popup_card);
     lv_label_set_text(msg_popup_body, "");
-    lv_label_set_long_mode(msg_popup_body, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(msg_popup_body, 188);
+    lv_label_set_long_mode(msg_popup_body, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_width(msg_popup_body, 194);
     lv_obj_set_style_text_font(msg_popup_body, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(msg_popup_body, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_align(msg_popup_body, LV_ALIGN_TOP_LEFT, 2, 20);
+    lv_obj_align(msg_popup_body, LV_ALIGN_BOTTOM_LEFT, 2, -2);
 
     // ==========================================
     // MUSIC NOW-PLAYING PILL (bottom overlay while iPhone music plays)
@@ -2598,55 +2841,146 @@ void CompanionUI::init() {
     lv_obj_align(music_pill_lbl, LV_ALIGN_CENTER, 0, 0);
 }
 
+static void savePreAlertStateIfNeeded() {
+    if (!hasSavedAlertState && !isCallRinging) {
+        if (currentExpression != PET_MAIL_ALERT && currentExpression != PET_CALL_RINGING) {
+            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : currentExpression;
+        } else {
+            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : PET_NORMAL;
+        }
+        prevTabBeforeAlert = CompanionUI::getCurrentTab();
+        hasSavedAlertState = true;
+    }
+}
+
+static void restorePostAlertState() {
+    PetExpression target = isMusicDancing ? PET_DANCING : prevExprBeforeAlert;
+    if (target == PET_MAIL_ALERT || target == PET_CALL_RINGING) {
+        target = PET_NORMAL;
+    }
+    uint16_t restoreTab = prevTabBeforeAlert;
+    hasSavedAlertState = false;
+    alertRestoreAtMs = 0;
+    CompanionUI::setPetExpression(target);
+    if (restoreTab != 2 && !isMusicDancing) {
+        CompanionUI::setTab(restoreTab);
+    }
+}
+
 void CompanionUI::showMessagePopup(const char* title, const char* body) {
     if (!msg_popup_card || !body) return;
-    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x00F0FF), 0);
+    if (isCallRinging) return; // Don't override active incoming call ringing!
+
+    savePreAlertStateIfNeeded();
+    alertIsWhatsApp = false;
+    msgPopupPersistent = false;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0xFACC15), 0);
     if (msg_popup_title) {
-        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x38BDF8), 0);
-        lv_label_set_text(msg_popup_title, (title && title[0]) ? title : "IPHONE");
+        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0xFACC15), 0);
+        lv_label_set_text(msg_popup_title, (title && title[0]) ? title : "MESSAGE");
     }
     if (msg_popup_body) {
         lv_label_set_text(msg_popup_body, body);
     }
-    msgPopupUntil = millis() + 4500;
+
+    uint32_t now = millis();
+    msgPopupUntil = now + 10000;     // Exact 10 seconds!
+    alertRestoreAtMs = now + 10000;
     lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
-    lastInteractionTime = millis();
-    setPetExpression(PET_CURIOUS);
+    lastInteractionTime = now;
+    if (getCurrentTab() != 2) setTab(2);
+    setPetExpression(PET_MAIL_ALERT);
 }
 
 void CompanionUI::showAppleNotification(const char* appTag, const char* title, const char* body) {
     if (!msg_popup_card || !appTag) return;
+    uint32_t now = millis();
 
+    // 1. Incoming Call ended (answered OR hung up before Missed Call arrives)
     if (strcmp(appTag, "CALL_END") == 0) {
-        msgPopupUntil = 0;
-        lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
-        if (isMusicDancing) setPetExpression(PET_DANCING);
-        else setPetExpression(PET_NORMAL);
+        isCallRinging = false;
+        if (!msgPopupPersistent) {
+            msgPopupUntil = 0;
+            lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        }
+        restorePostAlertState();
         return;
     }
 
-    uint32_t borderHex = 0x00F0FF;
-    uint32_t titleHex  = 0x38BDF8;
-    uint32_t durationMs = 5500;
-    PetExpression reactExpr = PET_CURIOUS;
+    // 2. Missed Call -> Leave persistent text alert on screen until user taps!
+    if (strcmp(appTag, "MISSED_CALL") == 0) {
+        isCallRinging = false;
+        alertRestoreAtMs = 0;
+        msgPopupPersistent = true;
+        msgPopupUntil = 0; // Stays until dismissed!
+        lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0xF43F5E), 0);
+        if (msg_popup_title) {
+            lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0xFB7185), 0);
+            lv_label_set_text(msg_popup_title, "MISSED CALL (TAP)");
+        }
+        if (msg_popup_body) {
+            char line[80];
+            if (title && title[0] && strcasecmp(title, "Missed Call") != 0) {
+                snprintf(line, sizeof(line), "%s - Unanswered", title);
+            } else {
+                snprintf(line, sizeof(line), "%s", (body && body[0]) ? body : "Call was not answered");
+            }
+            lv_label_set_text(msg_popup_body, line);
+        }
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        if (hasSavedAlertState) {
+            hasSavedAlertState = false;
+        }
+        setPetExpression(isMusicDancing ? PET_DANCING : PET_SAD);
+        return;
+    }
 
-    if (strcmp(appTag, "WHATSAPP") == 0) {
-        borderHex = 0x25D366; // Official WhatsApp Emerald Green
+    // 3. Incoming Call Ringing -> Shaking phone handset face for entire ring duration!
+    if (strcmp(appTag, "CALL") == 0) {
+        savePreAlertStateIfNeeded();
+        isCallRinging = true;
+        msgPopupPersistent = false;
+        alertRestoreAtMs = 0;
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x10B981), 0);
+        if (msg_popup_title) {
+            lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x4ADE80), 0);
+            lv_label_set_text(msg_popup_title, "INCOMING CALL");
+        }
+        if (msg_popup_body) {
+            const char* caller = (title && title[0] && strcasecmp(title, "Incoming Call") != 0) ? title : "Ringing on iPhone...";
+            lv_label_set_text(msg_popup_body, caller);
+        }
+        msgPopupUntil = now + 90000; // Safety cap only; cleared immediately by CALL_END or MISSED_CALL
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        lastInteractionTime = now;
+        if (getCurrentTab() != 2) setTab(2);
+        setPetExpression(PET_CALL_RINGING);
+        return;
+    }
+
+    // 4. Message / WhatsApp / SMS / Telegram / Instagram -> Envelope face for EXACT 10 seconds!
+    if (isCallRinging) return; // Active call has priority
+    savePreAlertStateIfNeeded();
+    msgPopupPersistent = false;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+    alertIsWhatsApp = (strcmp(appTag, "WHATSAPP") == 0);
+
+    uint32_t borderHex = 0xFACC15;
+    uint32_t titleHex  = 0xFACC15;
+    if (alertIsWhatsApp) {
+        borderHex = 0x25D366;
         titleHex  = 0x4ADE80;
-        reactExpr = PET_HAPPY;
-    } else if (strcmp(appTag, "CALL") == 0) {
-        borderHex = 0x10B981;
-        titleHex  = 0xFACC15;
-        durationMs = 15000;
-        reactExpr = PET_SURPRISED;
     } else if (strcmp(appTag, "SMS") == 0 || strcmp(appTag, "TELEGRAM") == 0) {
         borderHex = 0x38BDF8;
         titleHex  = 0x7DD3FC;
-        reactExpr = PET_HAPPY;
     } else if (strcmp(appTag, "INSTAGRAM") == 0) {
         borderHex = 0xEC4899;
         titleHex  = 0xF472B6;
-        reactExpr = PET_LOVE;
     }
 
     lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(borderHex), 0);
@@ -2661,14 +2995,16 @@ void CompanionUI::showAppleNotification(const char* appTag, const char* title, c
         lv_label_set_text(msg_popup_title, hdr);
     }
     if (msg_popup_body) {
-        lv_label_set_text(msg_popup_body, (body && body[0]) ? body : "New notification!");
+        lv_label_set_text(msg_popup_body, (body && body[0]) ? body : "New message!");
     }
 
-    msgPopupUntil = millis() + durationMs;
+    msgPopupUntil = now + 10000;     // Exact 10 seconds!
+    alertRestoreAtMs = now + 10000;
     lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
-    lastInteractionTime = millis();
+    lastInteractionTime = now;
     petMood = constrain(petMood + 5, 0, 100);
-    setPetExpression(reactExpr);
+    if (getCurrentTab() != 2) setTab(2);
+    setPetExpression(PET_MAIL_ALERT);
 }
 
 void CompanionUI::setMusicState(bool playing, const char* track, const char* artist) {
@@ -2691,7 +3027,10 @@ void CompanionUI::setMusicState(bool playing, const char* track, const char* art
         }
         clawdDanceUntil = now + 2000;
         codexSuccessUntil = now + 2000;
-        setPetExpression(PET_DANCING);
+        if (!isCallRinging && currentExpression != PET_MAIL_ALERT) {
+            if (getCurrentTab() == 1) setTab(2); // Switch from Watch to DeskPet to show the dance!
+            setPetExpression(PET_DANCING);
+        }
     } else {
         if (music_pill_card) {
             lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
@@ -2817,6 +3156,8 @@ const char* CompanionUI::getExpressionName(PetExpression expr) {
         case PET_DIZZY:         return "dizzy";
         case PET_WAKING_GENTLE: return "waking";
         case PET_DANCING:       return "dancing";
+        case PET_MAIL_ALERT:    return "mail";
+        case PET_CALL_RINGING:  return "call";
         default:                return "normal";
     }
 }
@@ -2836,6 +3177,8 @@ PetExpression CompanionUI::parseExpressionName(const char* name) {
     if (strcasecmp(name, "dizzy") == 0)     return PET_DIZZY;
     if (strcasecmp(name, "waking") == 0)    return PET_WAKING_GENTLE;
     if (strcasecmp(name, "dancing") == 0)   return PET_DANCING;
+    if (strcasecmp(name, "mail") == 0)      return PET_MAIL_ALERT;
+    if (strcasecmp(name, "call") == 0)      return PET_CALL_RINGING;
     return PET_NORMAL;
 }
 
@@ -2885,6 +3228,7 @@ uint16_t CompanionUI::getCurrentTab() {
 }
 
 void CompanionUI::nextTab() {
+    dismissPersistentBannerIfAny();
     if (!tabview) return;
     const uint16_t TAB_COUNT = 5;
     uint16_t cur = lv_tabview_get_tab_act(tabview);
@@ -2894,6 +3238,7 @@ void CompanionUI::nextTab() {
 }
 
 void CompanionUI::prevTab() {
+    dismissPersistentBannerIfAny();
     if (!tabview) return;
     const uint16_t TAB_COUNT = 5;
     uint16_t cur = lv_tabview_get_tab_act(tabview);
@@ -3463,11 +3808,23 @@ void CompanionUI::updateSensors(float ax, float ay, float az) {
 void CompanionUI::tick() {
     uint32_t now = millis();
 
-    // 0.1 Message Toast Auto-Dismiss
-    if (msgPopupUntil > 0 && msg_popup_card) {
+    // 0.1 Message Toast Auto-Dismiss & 10-second Mail Alert State Restore
+    if (!msgPopupPersistent && msgPopupUntil > 0 && msg_popup_card) {
         if ((int32_t)(now - msgPopupUntil) >= 0) {
             msgPopupUntil = 0;
             lv_obj_add_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+            if (isCallRinging) {
+                isCallRinging = false;
+                restorePostAlertState();
+            }
+        }
+    }
+    if (alertRestoreAtMs > 0 && (int32_t)(now - alertRestoreAtMs) >= 0) {
+        if (currentExpression == PET_MAIL_ALERT) {
+            restorePostAlertState();
+        } else {
+            alertRestoreAtMs = 0;
+            hasSavedAlertState = false;
         }
     }
 

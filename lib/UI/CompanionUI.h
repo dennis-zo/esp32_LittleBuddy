@@ -17,7 +17,9 @@ enum PetExpression {
     PET_SLEEPING,
     PET_DIZZY,
     PET_WAKING_GENTLE,
-    PET_DANCING
+    PET_DANCING,
+    PET_MAIL_ALERT,
+    PET_CALL_RINGING
 };
 
 class CompanionUI {

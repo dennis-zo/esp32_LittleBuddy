@@ -403,8 +403,8 @@ static void handleAncsNotificationSource(const uint8_t* data, size_t len) {
         };
         ble_gattc_write_flat(s_connHandle, s_ancsCpVal, req, sizeof(req), nullptr, nullptr);
     } else {
-        const char* tag = (categoryId == 1) ? "CALL" : "NOTIF";
-        BLEManager::enqueueAppleNotif(categoryId, tag, tag, "New Notification");
+        const char* tag = (categoryId == 1) ? "CALL" : ((categoryId == 2) ? "MISSED_CALL" : "NOTIF");
+        BLEManager::enqueueAppleNotif(categoryId, tag, tag, (categoryId == 2) ? "Call not answered" : "New Notification");
     }
 }
 
@@ -437,7 +437,9 @@ static void handleAncsDataSource(const uint8_t* data, size_t len) {
     }
 
     const char* tag = "NOTIF";
-    if (s_lastNotifCat == 1 || containsCaseInsensitive(appId, "mobilephone") || containsCaseInsensitive(appId, "facetime")) {
+    if (s_lastNotifCat == 2) {
+        tag = "MISSED_CALL";
+    } else if (s_lastNotifCat == 1 || containsCaseInsensitive(appId, "mobilephone") || containsCaseInsensitive(appId, "facetime")) {
         tag = "CALL";
     } else if (containsCaseInsensitive(appId, "whatsapp")) {
         tag = "WHATSAPP";
@@ -451,11 +453,13 @@ static void handleAncsDataSource(const uint8_t* data, size_t len) {
 
     if (titleRaw[0] == '\0') {
         if (strcmp(tag, "CALL") == 0) strcpy(titleRaw, "Incoming Call");
+        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(titleRaw, "Missed Call");
         else if (strcmp(tag, "WHATSAPP") == 0) strcpy(titleRaw, "WhatsApp");
         else strcpy(titleRaw, tag);
     }
     if (msgRaw[0] == '\0') {
         if (strcmp(tag, "CALL") == 0) strcpy(msgRaw, "Ringing on iPhone...");
+        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(msgRaw, "Call not answered");
         else strcpy(msgRaw, "New message!");
     }
 
