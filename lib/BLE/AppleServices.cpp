@@ -89,14 +89,14 @@ static uint32_t s_lastNotifUid = 0;
 // Forward declaration
 static void advanceSetup();
 
-// Sanitize UTF-8 to printable ASCII for LVGL Montserrat font
-static void sanitizeAscii(const uint8_t* src, size_t len, char* dst, size_t dstSize, const char* fallback) {
+// Sanitize UTF-8 keeping printable ASCII AND Hebrew (U+05D0..U+05EA, U+05F3..U+05F4) for lv_font_hebrew_14!
+static void sanitizeDisplayUtf8(const uint8_t* src, size_t len, char* dst, size_t dstSize, const char* fallback) {
     if (!dst || dstSize == 0) return;
     size_t out = 0;
-    int alnumCount = 0;
+    int validChars = 0;
     bool prevSpace = true;
 
-    for (size_t i = 0; i < len && out + 1 < dstSize; i++) {
+    for (size_t i = 0; i < len && out + 1 < dstSize; ) {
         uint8_t c = src[i];
         if (c >= 0x20 && c <= 0x7E) {
             if (c == ' ') {
@@ -108,15 +108,34 @@ static void sanitizeAscii(const uint8_t* src, size_t len, char* dst, size_t dstS
                 dst[out++] = (char)c;
                 prevSpace = false;
                 if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                    alnumCount++;
+                    validChars++;
                 }
             }
+            i++;
+        } else if (c == 0xD7 && i + 1 < len) {
+            // UTF-8 Hebrew block: 0xD7 0x90..0xAA (א..ת) and 0xD7 0xB3..0xB4 (׳ ״)
+            uint8_t c2 = src[i + 1];
+            if (((c2 >= 0x90 && c2 <= 0xAA) || c2 == 0xB3 || c2 == 0xB4) && out + 2 < dstSize) {
+                dst[out++] = (char)c;
+                dst[out++] = (char)c2;
+                prevSpace = false;
+                validChars++;
+            }
+            i += 2;
+        } else if ((c & 0xE0) == 0xC0) {
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            i += 4;
+        } else {
+            i++;
         }
     }
     while (out > 0 && dst[out - 1] == ' ') out--;
     dst[out] = '\0';
 
-    if (alnumCount < 2 && fallback) {
+    if (validChars < 1 && fallback) {
         strncpy(dst, fallback, dstSize - 1);
         dst[dstSize - 1] = '\0';
     }
@@ -403,8 +422,8 @@ static void handleAncsNotificationSource(const uint8_t* data, size_t len) {
         };
         ble_gattc_write_flat(s_connHandle, s_ancsCpVal, req, sizeof(req), nullptr, nullptr);
     } else {
-        const char* tag = (categoryId == 1) ? "CALL" : ((categoryId == 2) ? "MISSED_CALL" : "NOTIF");
-        BLEManager::enqueueAppleNotif(categoryId, tag, tag, (categoryId == 2) ? "Call not answered" : "New Notification");
+        const char* tag = (categoryId == 1) ? "CALL" : ((categoryId == 2) ? "MISSED_CALL" : ((categoryId == 5) ? "CALENDAR" : "NOTIF"));
+        BLEManager::enqueueAppleNotif(categoryId, tag, tag, (categoryId == 2) ? "שיחה שלא נענתה" : ((categoryId == 5) ? "פגישה קרובה!" : "התראה חדשה"));
     }
 }
 
@@ -429,9 +448,9 @@ static void handleAncsDataSource(const uint8_t* data, size_t len) {
             memcpy(appId, data + pos, cpy);
             appId[cpy] = '\0';
         } else if (attrId == 1) {
-            sanitizeAscii(data + pos, attrLen, titleRaw, sizeof(titleRaw), "");
+            sanitizeDisplayUtf8(data + pos, attrLen, titleRaw, sizeof(titleRaw), "");
         } else if (attrId == 3) {
-            sanitizeAscii(data + pos, attrLen, msgRaw, sizeof(msgRaw), "");
+            sanitizeDisplayUtf8(data + pos, attrLen, msgRaw, sizeof(msgRaw), "");
         }
         pos += attrLen;
     }
@@ -441,6 +460,8 @@ static void handleAncsDataSource(const uint8_t* data, size_t len) {
         tag = "MISSED_CALL";
     } else if (s_lastNotifCat == 1 || containsCaseInsensitive(appId, "mobilephone") || containsCaseInsensitive(appId, "facetime")) {
         tag = "CALL";
+    } else if (s_lastNotifCat == 5 || containsCaseInsensitive(appId, "mobilecal") || containsCaseInsensitive(appId, "reminders") || containsCaseInsensitive(appId, "calendar")) {
+        tag = "CALENDAR";
     } else if (containsCaseInsensitive(appId, "whatsapp")) {
         tag = "WHATSAPP";
     } else if (containsCaseInsensitive(appId, "mobilesms")) {
@@ -452,15 +473,17 @@ static void handleAncsDataSource(const uint8_t* data, size_t len) {
     }
 
     if (titleRaw[0] == '\0') {
-        if (strcmp(tag, "CALL") == 0) strcpy(titleRaw, "Incoming Call");
-        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(titleRaw, "Missed Call");
+        if (strcmp(tag, "CALL") == 0) strcpy(titleRaw, "שיחה נכנסת");
+        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(titleRaw, "שיחה שלא נענתה");
+        else if (strcmp(tag, "CALENDAR") == 0) strcpy(titleRaw, "יומן פגישות");
         else if (strcmp(tag, "WHATSAPP") == 0) strcpy(titleRaw, "WhatsApp");
         else strcpy(titleRaw, tag);
     }
     if (msgRaw[0] == '\0') {
-        if (strcmp(tag, "CALL") == 0) strcpy(msgRaw, "Ringing on iPhone...");
-        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(msgRaw, "Call not answered");
-        else strcpy(msgRaw, "New message!");
+        if (strcmp(tag, "CALL") == 0) strcpy(msgRaw, "מצלצל באייפון...");
+        else if (strcmp(tag, "MISSED_CALL") == 0) strcpy(msgRaw, "שיחה לא נענתה");
+        else if (strcmp(tag, "CALENDAR") == 0) strcpy(msgRaw, "יש לך פגישה בקרוב!");
+        else strcpy(msgRaw, "הודעה חדשה!");
     }
 
     Serial.printf("[ANCS-DATA] App=%s Tag=%s Title='%s' Body='%s'\n", appId, tag, titleRaw, msgRaw);
@@ -479,7 +502,7 @@ static void handleAmsEntityUpdate(const uint8_t* data, size_t len) {
     if (entityId == 0) {
         // Player entity
         if (attrId == 0) {
-            sanitizeAscii(valPtr, valLen, s_music.player, sizeof(s_music.player), "Music");
+            sanitizeDisplayUtf8(valPtr, valLen, s_music.player, sizeof(s_music.player), "Music");
         } else if (attrId == 1 && valLen >= 1) {
             // PlaybackInfo: "1,1.0,12.3" -> '1' = Playing, '0' = Paused
             bool nowPlaying = (valPtr[0] == '1');
@@ -495,13 +518,13 @@ static void handleAmsEntityUpdate(const uint8_t* data, size_t len) {
             size_t cpy = min(valLen, sizeof(s_music.rawArtist) - 1);
             memcpy(s_music.rawArtist, valPtr, cpy);
             s_music.rawArtist[cpy] = '\0';
-            sanitizeAscii(valPtr, valLen, s_music.artist, sizeof(s_music.artist), "");
+            sanitizeDisplayUtf8(valPtr, valLen, s_music.artist, sizeof(s_music.artist), "");
             changed = true;
         } else if (attrId == 2) {
             size_t cpy = min(valLen, sizeof(s_music.rawTrack) - 1);
             memcpy(s_music.rawTrack, valPtr, cpy);
             s_music.rawTrack[cpy] = '\0';
-            sanitizeAscii(valPtr, valLen, s_music.track, sizeof(s_music.track), "");
+            sanitizeDisplayUtf8(valPtr, valLen, s_music.track, sizeof(s_music.track), "");
             changed = true;
         }
     }

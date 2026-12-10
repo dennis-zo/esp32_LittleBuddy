@@ -17,6 +17,7 @@ struct ControlTabView: View {
                 VStack(spacing: 16) {
                     statusHeroCard
                     quickActionsSection
+                    focusAndDriveSection
                     screenSwitcherSection
                     messageSenderSection
                     expressionsGridSection
@@ -183,6 +184,84 @@ struct ControlTabView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Focus Pomodoro & Car Mode
+
+    private var focusAndDriveSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("ריכוז ונהיגה", icon: "timer")
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("טיימר פומודורו 🍅", systemImage: "eyeglasses")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    if ble.state.pomoRemainingSec > 0 {
+                        let m = ble.state.pomoRemainingSec / 60
+                        let s = ble.state.pomoRemainingSec % 60
+                        Text(String(format: "%02d:%02d", m, s))
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .foregroundColor(.hudAmber)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ForEach([5, 15, 25, 45], id: \.self) { mins in
+                        Button {
+                            ble.sendPomodoro(minutes: mins)
+                        } label: {
+                            Text("\(mins) דק׳")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.hudBackground)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Color.hudAmber)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if ble.state.pomoRemainingSec > 0 {
+                        Button {
+                            ble.sendPomodoro(minutes: 0)
+                        } label: {
+                            Text("עצור")
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.red.opacity(0.45))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider().background(Color.hudCardBorder)
+
+                Toggle(isOn: Binding(
+                    get: { ble.state.driveActive },
+                    set: { ble.sendDriveMode($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("מצב רכב / נהיגה 🚗", systemImage: "car.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("מופעל גם אוטומטית כשמהירות ה-GPS מעל 25 קמ״ש")
+                            .font(.caption2)
+                            .foregroundColor(.gray)
+                    }
+                }
+                .tint(.hudAmber)
+            }
+            .padding(14)
+            .background(Color.hudCard)
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.hudCardBorder, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .disabled(!ble.canControl)
+        .opacity(ble.canControl ? 1.0 : 0.45)
+    }
+
     // MARK: - 5-Screen Switcher
 
     private var screenSwitcherSection: some View {
@@ -229,7 +308,7 @@ struct ControlTabView: View {
 
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    TextField("כתוב הודעה באנגלית למסך...", text: $messageText)
+                    TextField("כתוב הודעה בעברית או אנגלית...", text: $messageText)
                         .textFieldStyle(.plain)
                         .padding(10)
                         .background(Color.hudBackground)
@@ -252,7 +331,7 @@ struct ControlTabView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(["Hello Buddy!", "Time for coffee", "Good job!", "Miss you!"], id: \.self) { preset in
+                        ForEach(["היי חבר קטן!", "זמן לקפה", "אוהב אותך!", "בוא נצא!"], id: \.self) { preset in
                             Button {
                                 ble.sendMessage(title: "iPhone", body: preset)
                             } label: {

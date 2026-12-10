@@ -211,7 +211,8 @@ void BLEManager::sendEvent(const char* name, int mood, const char* expr, int ext
 
 void BLEManager::sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright,
                            bool wifi, const char* ssid, bool musicPlaying,
-                           bool reactMusic, bool reactNotif, bool reactCall) {
+                           bool reactMusic, bool reactNotif, bool reactCall,
+                           bool reactHealth, int pomoRemainSec, bool driveActive) {
     if (!telemetry.connected) return;
     JsonDocument doc;
     doc["type"] = "state";
@@ -229,7 +230,10 @@ void BLEManager::sendState(int bat, bool chg, int mood, const char* expr, int ta
     doc["rMusic"] = reactMusic;
     doc["rNotif"] = reactNotif;
     doc["rCall"] = reactCall;
-    char buf[248];
+    doc["rHealth"] = reactHealth;
+    doc["pomo"] = pomoRemainSec;
+    doc["drive"] = driveActive;
+    char buf[300];
     size_t len = serializeJson(doc, buf, sizeof(buf) - 1);
     buf[len] = '\0';
     sendToPhone(buf);
@@ -361,9 +365,22 @@ void BLEManager::parsePayload(const String& val) {
                 }
                 if (strcmp(cmdStr, "cfg") == 0) {
                     cmd.type = BLE_CMD_REACTION_CFG;
-                    cmd.intVal  = doc["music"].is<bool>() ? (doc["music"].as<bool>() ? 1 : 0) : -1;
-                    cmd.intVal2 = doc["notif"].is<bool>() ? (doc["notif"].as<bool>() ? 1 : 0) : -1;
-                    cmd.intVal3 = doc["call"].is<bool>()  ? (doc["call"].as<bool>()  ? 1 : 0) : -1;
+                    cmd.intVal  = doc["music"].is<bool>()  ? (doc["music"].as<bool>()  ? 1 : 0) : -1;
+                    cmd.intVal2 = doc["notif"].is<bool>()  ? (doc["notif"].as<bool>()  ? 1 : 0) : -1;
+                    cmd.intVal3 = doc["call"].is<bool>()   ? (doc["call"].as<bool>()   ? 1 : 0) : -1;
+                    cmd.intVal4 = doc["health"].is<bool>() ? (doc["health"].as<bool>() ? 1 : 0) : -1;
+                    enqueueCommand(cmd);
+                    return;
+                }
+                if (strcmp(cmdStr, "pomo") == 0 && doc["min"].is<int>()) {
+                    cmd.type = BLE_CMD_POMODORO;
+                    cmd.intVal = constrain(doc["min"].as<int>(), 0, 120);
+                    enqueueCommand(cmd);
+                    return;
+                }
+                if (strcmp(cmdStr, "drive") == 0 && doc["val"].is<bool>()) {
+                    cmd.type = BLE_CMD_DRIVE_MODE;
+                    cmd.intVal = doc["val"].as<bool>() ? 1 : 0;
                     enqueueCommand(cmd);
                     return;
                 }
@@ -378,15 +395,22 @@ void BLEManager::parsePayload(const String& val) {
                     } else if (strcmp(tv, "music_dance") == 0) {
                         enqueueMusicState(true, "Titanium", "David Guetta", "David Guetta Titanium");
                     } else if (strcmp(tv, "music_pop") == 0) {
-                        enqueueMusicState(true, "Pop Hit", "Noa Kirel", "Noa Kirel");
+                        enqueueMusicState(true, "נועה קירל", "Pop Hit", "נועה קירל");
                     } else if (strcmp(tv, "whatsapp") == 0) {
-                        enqueueAppleNotif(4, "WHATSAPP", "WhatsApp", "New message on iPhone!");
+                        enqueueAppleNotif(4, "WHATSAPP", "WhatsApp", "הודעה חדשה בעברית!");
                     } else if (strcmp(tv, "call") == 0) {
-                        enqueueAppleNotif(1, "CALL", "Incoming Call", "Ringing on iPhone...");
+                        enqueueAppleNotif(1, "CALL", "שיחה נכנסת", "מצלצל באייפון...");
                     } else if (strcmp(tv, "call_end") == 0) {
                         enqueueAppleNotif(1, "CALL_END", "", "");
                     } else if (strcmp(tv, "missed_call") == 0) {
-                        enqueueAppleNotif(2, "MISSED_CALL", "Missed Call", "Unanswered call on iPhone");
+                        enqueueAppleNotif(2, "MISSED_CALL", "שיחה שלא נענתה", "אמא - לא נענתה");
+                    } else if (strcmp(tv, "calendar") == 0) {
+                        enqueueAppleNotif(5, "CALENDAR", "פגישת צוות", "מתחילה בעוד 10 דקות");
+                    } else if (strcmp(tv, "water") == 0) {
+                        BLECommand w;
+                        w.type = BLE_CMD_ACTION;
+                        strncpy(w.arg1, "water", sizeof(w.arg1) - 1);
+                        enqueueCommand(w);
                     }
                     return;
                 }

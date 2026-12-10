@@ -15,6 +15,9 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
     case dizzy
     case waking
     case dancing
+    case focused
+    case driving
+    case water
 
     var id: String { rawValue }
 
@@ -34,6 +37,9 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .dizzy:     return "מסוחרר"
         case .waking:    return "מתעורר"
         case .dancing:   return "רוקד"
+        case .focused:   return "מרוכז"
+        case .driving:   return "נהיגה"
+        case .water:     return "מים"
         }
     }
 
@@ -53,6 +59,9 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .dizzy:     return "😵‍💫"
         case .waking:    return "🌤️"
         case .dancing:   return "🕺"
+        case .focused:   return "🤓"
+        case .driving:   return "😎"
+        case .water:     return "💧"
         }
     }
 
@@ -67,6 +76,9 @@ enum BuddyExpression: String, CaseIterable, Identifiable {
         case .sleepy, .sleeping:return Color(hex: 0x818CF8)
         case .dizzy:           return Color(hex: 0xC084FC)
         case .dancing:         return Color(hex: 0xA855F7)
+        case .focused:         return Color(hex: 0xFACC15)
+        case .driving:         return Color(hex: 0xF59E0B)
+        case .water:           return Color(hex: 0x38BDF8)
         case .normal:          return Color(hex: 0x4AF6E4)
         }
     }
@@ -76,8 +88,6 @@ enum BuddyTab: Int, CaseIterable, Identifiable {
     case radar = 0
     case watch = 1
     case pet = 2
-    case clawd = 3
-    case codex = 4
 
     var id: Int { rawValue }
 
@@ -86,8 +96,6 @@ enum BuddyTab: Int, CaseIterable, Identifiable {
         case .radar: return "מכ״ם"
         case .watch: return "שעון"
         case .pet:   return "חבר קטן"
-        case .clawd: return "Clawd"
-        case .codex: return "Codex"
         }
     }
 
@@ -96,8 +104,6 @@ enum BuddyTab: Int, CaseIterable, Identifiable {
         case .radar: return "airplane.circle.fill"
         case .watch: return "clock.fill"
         case .pet:   return "face.smiling.inverse"
-        case .clawd: return "sparkles"
-        case .codex: return "terminal.fill"
         }
     }
 }
@@ -117,6 +123,9 @@ struct BuddyState {
     var reactToMusic: Bool = true
     var reactToNotif: Bool = true
     var reactToCall: Bool = true
+    var reactToHealth: Bool = true
+    var pomoRemainingSec: Int = 0
+    var driveActive: Bool = false
 }
 
 struct BuddyEventItem: Identifiable {
@@ -140,6 +149,7 @@ struct ReactionSettings: Codable {
     var reactToPosture: Bool = true
     var reactToCharging: Bool = true
     var reactToLowBattery: Bool = true
+    var dontForgetMeEnabled: Bool = true
 }
 
 extension Color {

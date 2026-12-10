@@ -19,7 +19,11 @@ enum PetExpression {
     PET_WAKING_GENTLE,
     PET_DANCING,
     PET_MAIL_ALERT,
-    PET_CALL_RINGING
+    PET_CALL_RINGING,
+    PET_CALENDAR_ALERT,
+    PET_FOCUSED,
+    PET_DRIVING,
+    PET_WATER_REMINDER
 };
 
 class CompanionUI {
@@ -47,6 +51,13 @@ public:
     static void showChargingPopup(int percentage);
     static void showMessagePopup(const char* title, const char* body);
     static void showAppleNotification(const char* appTag, const char* title, const char* body);
+    static void showPhoneLowBattery(int phoneBatPct);
+    static void triggerWaterReminder();
+    static void startPomodoro(int minutes);
+    static int getPomodoroRemainingSec();
+    static void setDrivingMode(bool manualOverride, float speedKmh);
+    static bool isDrivingMode();
+    static void onPhoneDisconnected();
     static void setMusicState(bool playing, const char* track, const char* artist);
     static void setMusicGenre(MusicGenre genre, const char* genreLabel);
     static bool isMusicPlaying();
@@ -56,7 +67,5 @@ private:
     static void buildRadarTab(lv_obj_t *parent);
     static void buildWatchTab(lv_obj_t *parent);
     static void buildDeskPetTab(lv_obj_t *parent);
-    static void buildClawdTab(lv_obj_t *parent);
-    static void buildCodexTab(lv_obj_t *parent);
     static void updateCelestialOrb();
 };

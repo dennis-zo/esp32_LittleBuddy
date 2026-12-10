@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
+#include <time.h>
 #include "config.h"
 #include "PowerManager.h"
 #include "DisplayManager.h"
@@ -18,18 +19,24 @@ static uint32_t lastBatteryCheck = 0;
 static uint32_t lastSensorCheck = 0;
 static uint32_t lastBleStatePush = 0;
 static uint32_t lastLowBatAlert = 0;
+static uint32_t lastPhoneLowBatAlert = 0;
+static uint32_t lastWaterReminderMs = 0;
+static bool wasBleConnected = false;
+static bool manualDriveMode = false;
 
 // Persistent iPhone Activity Reaction Settings (saved in NVS)
-static bool reactToMusic = true;
-static bool reactToNotif = true;
-static bool reactToCall  = true;
+static bool reactToMusic  = true;
+static bool reactToNotif  = true;
+static bool reactToCall   = true;
+static bool reactToHealth = true;
 
 static void loadReactionConfig() {
     Preferences p;
     p.begin("buddy_cfg", true);
-    reactToMusic = p.getBool("r_music", true);
-    reactToNotif = p.getBool("r_notif", true);
-    reactToCall  = p.getBool("r_call", true);
+    reactToMusic  = p.getBool("r_music", true);
+    reactToNotif  = p.getBool("r_notif", true);
+    reactToCall   = p.getBool("r_call", true);
+    reactToHealth = p.getBool("r_health", true);
     p.end();
 }
 
@@ -39,6 +46,7 @@ static void saveReactionConfig() {
     p.putBool("r_music", reactToMusic);
     p.putBool("r_notif", reactToNotif);
     p.putBool("r_call", reactToCall);
+    p.putBool("r_health", reactToHealth);
     p.end();
 }
 
@@ -56,7 +64,10 @@ static void sendBuddyStateToPhone() {
         CompanionUI::isMusicPlaying(),
         reactToMusic,
         reactToNotif,
-        reactToCall
+        reactToCall,
+        reactToHealth,
+        CompanionUI::getPomodoroRemainingSec(),
+        CompanionUI::isDrivingMode()
     );
 }
 
@@ -91,7 +102,7 @@ static void handlePendingBLECommands() {
                 break;
 
             case BLE_CMD_TAB_INDEX:
-                CompanionUI::setTab((uint16_t)constrain(cmd.intVal, 0, 4));
+                CompanionUI::setTab((uint16_t)constrain(cmd.intVal, 0, 2));
                 sendBuddyStateToPhone();
                 break;
 
@@ -142,9 +153,10 @@ static void handlePendingBLECommands() {
             }
 
             case BLE_CMD_REACTION_CFG: {
-                if (cmd.intVal >= 0)  reactToMusic = (cmd.intVal == 1);
-                if (cmd.intVal2 >= 0) reactToNotif = (cmd.intVal2 == 1);
-                if (cmd.intVal3 >= 0) reactToCall  = (cmd.intVal3 == 1);
+                if (cmd.intVal  >= 0) reactToMusic  = (cmd.intVal  == 1);
+                if (cmd.intVal2 >= 0) reactToNotif  = (cmd.intVal2 == 1);
+                if (cmd.intVal3 >= 0) reactToCall   = (cmd.intVal3 == 1);
+                if (cmd.intVal4 >= 0) reactToHealth = (cmd.intVal4 == 1);
                 saveReactionConfig();
                 if (!reactToMusic && CompanionUI::isMusicPlaying()) {
                     CompanionUI::setMusicState(false, "", "");
@@ -152,6 +164,17 @@ static void handlePendingBLECommands() {
                 sendBuddyStateToPhone();
                 break;
             }
+
+            case BLE_CMD_POMODORO:
+                CompanionUI::startPomodoro(cmd.intVal);
+                sendBuddyStateToPhone();
+                break;
+
+            case BLE_CMD_DRIVE_MODE:
+                manualDriveMode = (cmd.intVal == 1);
+                CompanionUI::setDrivingMode(manualDriveMode, BLEManager::hasGps() ? BLEManager::getTelemetry().speedKmh : 0.0f);
+                sendBuddyStateToPhone();
+                break;
 
             case BLE_CMD_POWER_OFF:
                 performGracefulShutdown();
@@ -177,8 +200,8 @@ void setup() {
     Serial.println("\n==============================================");
     Serial.println("  Starting ESP32-S3 'SmallFrand' Multi-OS UI  ");
     Serial.println("==============================================");
-    Serial.printf("[POWER] Power-Hold GPIO %d & %d latched HIGH. Battery: %.2fV (%d%%)\n",
-                  PIN_SYS_EN, PIN_SYS_EN_ALT, PowerManager::getBatteryVoltage(), PowerManager::getBatteryPercentage());
+    Serial.printf("[POWER] Power-Hold GPIO %d latched HIGH. Battery: %.2fV (%d%%)\n",
+                  PIN_SYS_EN, PowerManager::getBatteryVoltage(), PowerManager::getBatteryPercentage());
     Serial.printf("[MEM] Free Heap: %u bytes | PSRAM Total: %u bytes | Free PSRAM: %u bytes\n",
                   ESP.getFreeHeap(), ESP.getPsramSize(), ESP.getFreePsram());
 
@@ -206,8 +229,9 @@ void setup() {
     // 5. Initialize Display, LVGL & CST816T Touch via DriveBus
     DisplayManager::init();
 
-    // 6. Build Multi-Page Dashboard UI (Radar, Watch, Pet, Clawd, Codex)
+    // 6. Build Multi-Page Dashboard UI (Radar, Watch, DeskPet)
     CompanionUI::init();
+    lastWaterReminderMs = millis();
 }
 
 void loop() {
@@ -229,16 +253,32 @@ void loop() {
     // 0.5 Process incoming iPhone BLE / ANCS / AMS commands safely on Core 1 (LVGL thread)
     handlePendingBLECommands();
 
+    // 0.6 Detect unexpected iPhone BLE disconnect -> "Don't forget me!" sad expression
+    bool bleNow = BLEManager::isConnected();
+    if (wasBleConnected && !bleNow) {
+        CompanionUI::onPhoneDisconnected();
+    }
+    wasBleConnected = bleNow;
+
     // 1. Handle LVGL rendering, touches, and tab switches
     DisplayManager::update();
 
-    // 1.1 Reactive immediate radar center update whenever GPS coordinates stream in over BLE
+    // 1.1 Reactive radar + driving speed + iPhone low-battery check whenever telemetry arrives over BLE
     static uint32_t lastGpsPacketTime = 0;
-    uint32_t currentGpsTime = BLEManager::getTelemetry().lastUpdateMs;
+    const PhoneTelemetry& phone = BLEManager::getTelemetry();
+    uint32_t currentGpsTime = phone.lastUpdateMs;
     if (currentGpsTime != lastGpsPacketTime) {
         lastGpsPacketTime = currentGpsTime;
         CompanionUI::updateRadarDisplay();
-        CompanionUI::updatePhoneTelemetry(BLEManager::isConnected(), BLEManager::hasGps(), BLEManager::getTelemetry().speedKmh, BLEManager::getTelemetry().battery);
+        CompanionUI::updatePhoneTelemetry(bleNow, BLEManager::hasGps(), phone.speedKmh, phone.battery);
+        CompanionUI::setDrivingMode(manualDriveMode, BLEManager::hasGps() ? phone.speedKmh : 0.0f);
+
+        // iPhone Low Battery Guardian (alert once every 30 min when iPhone battery <= 20%)
+        if (phone.battery > 0 && phone.battery <= 20 &&
+            (lastPhoneLowBatAlert == 0 || now - lastPhoneLowBatAlert > 1800000UL)) {
+            lastPhoneLowBatAlert = now;
+            CompanionUI::showPhoneLowBattery(phone.battery);
+        }
     }
 
     // 1.2 Reactive Music Genre update from Core 0 iTunes API lookup
@@ -271,12 +311,25 @@ void loop() {
         CompanionUI::updateClock(timeStr, dateStr);
         CompanionUI::updateEnvironment(NetworkManager::getEnvironment());
 
+        // Hourly Daytime Health / Hydration Reminder (09:00..21:00, every 60 minutes)
+        if (reactToHealth && (now - lastWaterReminderMs >= 3600000UL)) {
+            struct tm ti;
+            bool daytimeOk = true;
+            if (getLocalTime(&ti, 5)) {
+                daytimeOk = (ti.tm_hour >= 9 && ti.tm_hour <= 21);
+            }
+            if (daytimeOk) {
+                lastWaterReminderMs = now;
+                CompanionUI::triggerWaterReminder();
+            }
+        }
+
         static uint32_t lastNetCheck = 0;
         if (now - lastNetCheck >= 1500) {
             lastNetCheck = now;
             CompanionUI::updateNetwork(NetworkManager::isConnected(), NetworkManager::getSSID(), NetworkManager::getRSSI());
             CompanionUI::updateRadar(NetworkManager::getRadarFlights(), NetworkManager::getRadarFlightCount());
-            CompanionUI::updatePhoneTelemetry(BLEManager::isConnected(), BLEManager::hasGps(), BLEManager::getTelemetry().speedKmh, BLEManager::getTelemetry().battery);
+            CompanionUI::updatePhoneTelemetry(bleNow, BLEManager::hasGps(), phone.speedKmh, phone.battery);
         }
     }
 
@@ -288,7 +341,7 @@ void loop() {
         bool isCharging = PowerManager::isCharging();
         CompanionUI::updateBattery(pct, isCharging);
 
-        if (!isCharging && pct <= 15 && BLEManager::isConnected() && (lastLowBatAlert == 0 || now - lastLowBatAlert > 600000)) {
+        if (!isCharging && pct <= 15 && bleNow && (lastLowBatAlert == 0 || now - lastLowBatAlert > 600000)) {
             lastLowBatAlert = now;
             BLEManager::sendEvent("low_bat", CompanionUI::getPetMood(), CompanionUI::getExpressionName(CompanionUI::getPetExpression()), pct);
         }
@@ -302,7 +355,7 @@ void loop() {
     }
 
     // 5.5 Periodic BLE state push to iPhone every 2 seconds while connected
-    if (BLEManager::isConnected() && (now - lastBleStatePush >= 2000)) {
+    if (bleNow && (now - lastBleStatePush >= 2000)) {
         lastBleStatePush = now;
         sendBuddyStateToPhone();
     }

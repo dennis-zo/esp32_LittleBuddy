@@ -165,6 +165,19 @@ final class ReactionEngine: ObservableObject {
                 color: Color(hex: 0xEF4444)
             )
 
+        case "pomo_done":
+            triggerNotificationHaptic(.success)
+            playSound(1025)
+            sendLocalNotification(title: "כל הכבוד! 🍅🎉", body: "סשן הריכוז עם החבר הקטן הסתיים!")
+            return BuddyEventItem(
+                timestamp: Date(),
+                name: name,
+                title: "טיימר ריכוז הסתיים!",
+                subtitle: "זמן להפסקה קצרה 🎉",
+                icon: "checkmark.seal.fill",
+                color: Color(hex: 0xFACC15)
+            )
+
         case "shutdown":
             triggerNotificationHaptic(.warning)
             return BuddyEventItem(
@@ -186,6 +199,16 @@ final class ReactionEngine: ObservableObject {
                 color: Color(hex: 0x00F0FF)
             )
         }
+    }
+
+    func notifyDisconnectIfNeeded() {
+        guard settings.dontForgetMeEnabled else { return }
+        triggerNotificationHaptic(.warning)
+        playSound(1006)
+        sendLocalNotification(
+            title: "אל תשכח את החבר הקטן! 😟",
+            body: "החיבור ל-SmallFrand-HUD התנתק — ודא שהוא איתך."
+        )
     }
 
     func triggerHaptic(style: UIImpactFeedbackGenerator.FeedbackStyle) {

@@ -48,6 +48,7 @@ final class BLEController: NSObject, ObservableObject {
     private var rxCharacteristic: CBCharacteristic?
     private var txCharacteristic: CBCharacteristic?
     private var reconnectWorkItem: DispatchWorkItem?
+    private var batteryTimer: Timer?
     private var isManualDisconnect = false
     private let lastPeripheralKey = "littlebuddy_last_peripheral_uuid"
 
@@ -55,6 +56,7 @@ final class BLEController: NSObject, ObservableObject {
         self.reactions = reactions
         super.init()
         Self.shared = self
+        UIDevice.current.isBatteryMonitoringEnabled = true
         self.centralManager = CBCentralManager(delegate: self, queue: .main)
 
         NotificationCenter.default.addObserver(
@@ -63,6 +65,15 @@ final class BLEController: NSObject, ObservableObject {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+
+        // Periodically report iPhone battery to Little Buddy (for iPhone Low Battery Guardian!)
+        batteryTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.isConnected, !self.demoMode else { return }
+            let lvl = UIDevice.current.batteryLevel
+            if lvl >= 0 {
+                self.sendPhoneBatteryOnly(Int(lvl * 100))
+            }
+        }
     }
 
     @objc private func handleAppWillEnterForeground() {
@@ -207,12 +218,29 @@ final class BLEController: NSObject, ObservableObject {
         sendJSON(["cmd": "act", "val": action])
     }
 
-    func sendReactionConfig(music: Bool, notif: Bool, call: Bool) {
+    func sendReactionConfig(music: Bool, notif: Bool, call: Bool, health: Bool) {
         state.reactToMusic = music
         state.reactToNotif = notif
         state.reactToCall = call
+        state.reactToHealth = health
         if demoMode { return }
-        sendJSON(["cmd": "cfg", "music": music, "notif": notif, "call": call])
+        sendJSON(["cmd": "cfg", "music": music, "notif": notif, "call": call, "health": health])
+    }
+
+    func sendPomodoro(minutes: Int) {
+        reactions.triggerHaptic(style: .medium)
+        state.pomoRemainingSec = max(0, minutes * 60)
+        if minutes > 0 { state.expression = .focused }
+        if demoMode { return }
+        sendJSON(["cmd": "pomo", "min": minutes])
+    }
+
+    func sendDriveMode(_ enabled: Bool) {
+        reactions.triggerHaptic(style: .medium)
+        state.driveActive = enabled
+        if enabled { state.expression = .driving }
+        if demoMode { return }
+        sendJSON(["cmd": "drive", "val": enabled])
     }
 
     func sendTestReaction(_ kind: String) {
@@ -341,6 +369,9 @@ final class BLEController: NSObject, ObservableObject {
             if let rm = json["rMusic"] as? Bool { state.reactToMusic = rm }
             if let rn = json["rNotif"] as? Bool { state.reactToNotif = rn }
             if let rc = json["rCall"] as? Bool { state.reactToCall = rc }
+            if let rh = json["rHealth"] as? Bool { state.reactToHealth = rh }
+            if let pm = json["pomo"] as? Int { state.pomoRemainingSec = pm }
+            if let dr = json["drive"] as? Bool { state.driveActive = dr }
         } else if type == "event" {
             let name = json["name"] as? String ?? "unknown"
             let mood = json["mood"] as? Int ?? state.mood
@@ -431,7 +462,11 @@ extension BLEController: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let wasActive = isConnected
         cleanupConnection()
+        if wasActive && !isManualDisconnect && !demoMode {
+            reactions.notifyDisconnectIfNeeded()
+        }
         if !isManualDisconnect && autoReconnect && !demoMode {
             statusText = "נותק — מתחבר מחדש..."
             scheduleReconnect()
@@ -470,7 +505,12 @@ extension BLEController: CBPeripheralDelegate {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.requestStatus()
+            guard let self = self else { return }
+            self.requestStatus()
+            let lvl = UIDevice.current.batteryLevel
+            if lvl >= 0 {
+                self.sendPhoneBatteryOnly(Int(lvl * 100))
+            }
         }
     }
 

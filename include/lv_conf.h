@@ -30,6 +30,8 @@
 #define LV_USE_VALUE_STR 1
 #define LV_USE_OPA_SCALE 1
 #define LV_USE_IMG_TRANSFORM 1
+#define LV_USE_BIDI 1
+#define LV_BIDI_BASE_DIR_DEF LV_BASE_DIR_AUTO
 
 /* Fonts */
 #define LV_FONT_MONTSERRAT_10 1

@@ -4,6 +4,8 @@
 #include <time.h>
 #include <math.h>
 
+extern "C" const lv_font_t lv_font_hebrew_14;
+
 static lv_obj_t *tabview;
 static lv_obj_t *nav_dots_lbl;
 
@@ -170,6 +172,19 @@ static bool alertIsWhatsApp              = false;
 static bool isCallRinging                = false;
 static uint32_t alertRestoreAtMs         = 0;
 
+// Pomodoro Focus Timer Overlay (top compact pill while timer runs)
+static lv_obj_t *pomo_pill_card    = nullptr;
+static lv_obj_t *pomo_pill_lbl     = nullptr;
+static uint32_t pomoEndMs          = 0;
+static bool pomoActive             = false;
+
+// Car / Driving Mode state (auto when GPS speed >= 25 km/h OR manual toggle from iPhone)
+static bool driveManualOverride    = false;
+static bool driveActive            = false;
+static float driveSpeedKmh         = 0.0f;
+static float driveAccelY           = 0.0f; // Lateral turn G-force
+static float driveAccelZ           = 0.0f; // Forward/braking G-force
+
 // Music Now-Playing Pill (on lv_layer_top, visible while iPhone music is playing)
 static lv_obj_t *music_pill_card   = nullptr;
 static lv_obj_t *music_pill_lbl    = nullptr;
@@ -226,18 +241,33 @@ static int pickRandomDanceMode(MusicGenre genre, int prevMode) {
 }
 
 static void refreshMusicPillLabel() {
-    if (!music_pill_lbl) return;
+    if (!music_pill_lbl || !music_pill_card) return;
     char line[128];
+
+    if (driveActive && !isMusicDancing) {
+        lv_obj_set_style_border_color(music_pill_card, lv_color_hex(0xF59E0B), 0);
+        lv_obj_set_style_text_color(music_pill_lbl, lv_color_hex(0xFDE68A), 0);
+        if (driveSpeedKmh >= 1.0f) {
+            snprintf(line, sizeof(line), "CAR // %.0f KM/H", driveSpeedKmh);
+        } else {
+            snprintf(line, sizeof(line), "CAR MODE // READY");
+        }
+        lv_label_set_text(music_pill_lbl, line);
+        return;
+    }
+
+    lv_obj_set_style_border_color(music_pill_card, lv_color_hex(0xA855F7), 0);
+    lv_obj_set_style_text_color(music_pill_lbl, lv_color_hex(0xE9D5FF), 0);
     char tag[24] = "";
     if (currentGenreLabel[0] != '\0') {
         snprintf(tag, sizeof(tag), "[%s] ", currentGenreLabel);
     }
     if (currentMusicTrack[0] && currentMusicArtist[0]) {
-        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s%s - %s", tag, currentMusicTrack, currentMusicArtist);
+        snprintf(line, sizeof(line), "%s%s - %s", tag, currentMusicTrack, currentMusicArtist);
     } else if (currentMusicTrack[0]) {
-        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s%s", tag, currentMusicTrack);
+        snprintf(line, sizeof(line), "%s%s", tag, currentMusicTrack);
     } else {
-        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %sDANCING TO MUSIC", tag);
+        snprintf(line, sizeof(line), "%sMUSIC PLAYING", tag);
     }
     lv_label_set_text(music_pill_lbl, line);
 }
@@ -275,27 +305,6 @@ static lv_obj_t *pet_chassis;
 static lv_obj_t *pet_canvas = nullptr;
 // Allocate shared 208x144 RGB565 buffer (~60KB) in 8MB PSRAM so internal SRAM stays free for HTTPS TLS (iTunes/OpenSky)!
 static lv_color_t *pet_canvas_buf = nullptr;
-
-// CLAWD (Claude Code Mascot) Tab Widgets (Tab 3, right of DeskPet)
-static lv_obj_t *clawd_chassis = nullptr;
-static lv_obj_t *clawd_canvas = nullptr;
-static lv_color_t *clawd_canvas_buf = nullptr;
-
-// CODEX (OpenAI Codex Cyber-Terminal Bot) Tab Widgets (Tab 4, right of Clawd)
-static lv_obj_t *codex_chassis = nullptr;
-static lv_obj_t *codex_canvas = nullptr;
-static lv_color_t *codex_canvas_buf = nullptr;
-static uint32_t codexNextActionMs   = 0;
-static uint32_t codexCodingUntil    = 0;
-static uint32_t codexSuccessUntil   = 0;
-
-// Clawd-specific extra lively behaviors (Walking, Thinking Sparkle, Celebration Dance)
-static float clawdWalkX            = 0.0f;
-static float clawdWalkTargetX      = 0.0f;
-static uint32_t clawdNextActionMs  = 0;
-static uint32_t clawdThinkingUntil = 0;
-static uint32_t clawdDanceUntil    = 0;
-static uint32_t clawdWaveUntil     = 0;
 
 // ==========================================
 // LIVING DESK PET STATE MACHINE & TELEMETRY
@@ -1650,15 +1659,50 @@ static void renderPetPixelFace(uint32_t now) {
 
     switch (currentExpression) {
         case PET_NORMAL: {
-            // Exact concept-art SmallFrand look: Mint-Cyan round pixel eyes with dark pupils + cute u smile!
-            petDrawRoundEye(baseLx, baseY, 3.8f, 3.9f, pupDx, pupDy, 1.55f, MINT_CORE, MINT_EDGE, 0, 0, false);
-            petDrawRoundEye(baseRx, baseY, 3.8f, 3.9f, pupDx, pupDy, 1.55f, MINT_CORE, MINT_EDGE, 0, 0, true);
+            // Exact concept-art SmallFrand look + Live Weather Accessories!
+            bool isRainy = (lastEnv.weatherCode >= 51 && lastEnv.weatherCode <= 99);
+            bool isSunnyHot = (lastEnv.weatherCode == 0 && lastEnv.isDay && lastEnv.temp >= 24.0f);
+            bool isCold = (lastEnv.temp <= 12.0f);
+
+            if (isSunnyHot) {
+                // Cool Pixel Sunglasses for hot sunny days!
+                int sy = (int)roundf(baseY);
+                for (int x = 3; x <= 22; x++) petDrawCell(x, sy - 2, GOLD_CORE);
+                for (int y = sy - 1; y <= sy + 1; y++) {
+                    for (int x = 4; x <= 10; x++) petDrawCell(x, y, (x == 5 && y == sy - 1) ? WHITE_HI : BLUE_EDGE);
+                    for (int x = 15; x <= 21; x++) petDrawCell(x, y, (x == 16 && y == sy - 1) ? WHITE_HI : BLUE_EDGE);
+                }
+                petDrawCell(11, sy - 1, GOLD_CORE); petDrawCell(12, sy - 1, GOLD_CORE);
+                petDrawCell(13, sy - 1, GOLD_CORE); petDrawCell(14, sy - 1, GOLD_CORE);
+            } else {
+                petDrawRoundEye(baseLx, baseY, 3.8f, 3.9f, pupDx, pupDy, 1.55f, MINT_CORE, MINT_EDGE, 0, 0, false);
+                petDrawRoundEye(baseRx, baseY, 3.8f, 3.9f, pupDx, pupDy, 1.55f, MINT_CORE, MINT_EDGE, 0, 0, true);
+            }
+
             // Cute u mouth: # . . . # / . # # # .
             petDrawCell(mouthX - 2, mouthY - 1, MINT_EDGE);
             petDrawCell(mouthX - 1, mouthY,     MINT_CORE);
             petDrawCell(mouthX,     mouthY,     MINT_CORE);
             petDrawCell(mouthX + 1, mouthY,     MINT_CORE);
             petDrawCell(mouthX + 2, mouthY - 1, MINT_EDGE);
+
+            if (isRainy) {
+                // Cute pixel Umbrella on top-right + animated falling raindrops!
+                petDrawCell(19, 1, PURP_CORE); petDrawCell(20, 1, PURP_CORE); petDrawCell(21, 1, PURP_CORE);
+                petDrawCell(18, 2, PURP_CORE); petDrawCell(19, 2, PINK_CORE); petDrawCell(20, 2, PURP_CORE); petDrawCell(21, 2, PINK_CORE); petDrawCell(22, 2, PURP_CORE);
+                petDrawCell(20, 3, GOLD_CORE); petDrawCell(20, 4, GOLD_CORE); petDrawCell(21, 4, GOLD_CORE);
+                int r1 = (int)((now / 260) % 6);
+                int r2 = (int)(((now + 130) / 260) % 6);
+                petDrawCell(1, 1 + r1, BLUE_CORE);
+                petDrawCell(3, 3 + r2, BLUE_CORE);
+                petDrawCell(24, 2 + r2, BLUE_CORE);
+            } else if (isCold) {
+                // Cozy red/white striped winter scarf at the bottom!
+                for (int x = 6; x <= 19; x++) {
+                    petDrawCell(x, 16, (x % 2 == 0) ? RED_CORE : WHITE_HI);
+                }
+                petDrawCell(17, 17, RED_CORE); petDrawCell(18, 17, WHITE_HI);
+            }
             break;
         }
 
@@ -2113,6 +2157,133 @@ static void renderPetPixelFace(uint32_t now) {
             }
             break;
         }
+
+        case PET_CALENDAR_ALERT: {
+            // Alert eyes on left + FLASHING PIXEL CALENDAR ICON on right!
+            bool blink = ((now / 360) % 2 == 0);
+            petDrawRoundEye(4.8f,  9.5f, 2.7f, 3.0f, 1.0f, -0.2f, 1.0f, BLUE_CORE, MINT_CORE, 0, 0, false);
+            petDrawRoundEye(11.2f, 9.5f, 2.7f, 3.0f, 1.0f, -0.2f, 1.0f, BLUE_CORE, MINT_CORE, 0, 0, true);
+            petDrawCell(7, 14, BLUE_CORE); petDrawCell(8, 15, BLUE_CORE); petDrawCell(9, 14, BLUE_CORE);
+
+            // Pixel Calendar card (x=15..23, y=6..14)
+            int cx = 15, cy = 7 + (blink ? 0 : 1);
+            // Binder rings
+            petDrawCell(cx + 2, cy - 1, WHITE_HI); petDrawCell(cx + 6, cy - 1, WHITE_HI);
+            // Red top header bar
+            for (int x = cx; x <= cx + 8; x++) {
+                petDrawCell(x, cy,     RED_CORE);
+                petDrawCell(x, cy + 1, RED_EDGE);
+            }
+            // White/cyan calendar body
+            for (int y = cy + 2; y <= cy + 6; y++) {
+                for (int x = cx; x <= cx + 8; x++) {
+                    bool isBorder = (x == cx || x == cx + 8 || y == cy + 6);
+                    petDrawCell(x, y, isBorder ? BLUE_CORE : WHITE_HI);
+                }
+            }
+            // Blinking highlighted event dot inside calendar!
+            if (blink) {
+                petDrawCell(cx + 3, cy + 3, RED_CORE); petDrawCell(cx + 4, cy + 3, RED_CORE);
+                petDrawCell(cx + 3, cy + 4, RED_CORE); petDrawCell(cx + 4, cy + 4, RED_CORE);
+            } else {
+                petDrawCell(cx + 5, cy + 4, GOLD_CORE); petDrawCell(cx + 6, cy + 4, GOLD_CORE);
+            }
+            break;
+        }
+
+        case PET_FOCUSED: {
+            // Pomodoro Focus Mode: adorable Pixel Study Glasses + attentive eyes!
+            float scanX = sinf(now * 0.0018f) * 1.2f;
+            int gy = 9;
+            // Glasses outer frame
+            for (int x = 3; x <= 10; x++) { petDrawCell(x, gy - 3, GOLD_CORE); petDrawCell(x, gy + 2, GOLD_CORE); }
+            for (int x = 15; x <= 22; x++) { petDrawCell(x, gy - 3, GOLD_CORE); petDrawCell(x, gy + 2, GOLD_CORE); }
+            for (int y = gy - 2; y <= gy + 1; y++) {
+                petDrawCell(3, y, GOLD_CORE);  petDrawCell(10, y, GOLD_CORE);
+                petDrawCell(15, y, GOLD_CORE); petDrawCell(22, y, GOLD_CORE);
+            }
+            // Bridge of glasses
+            for (int x = 11; x <= 14; x++) petDrawCell(x, gy - 1, GOLD_CORE);
+
+            // Focused eyes inside lenses
+            int px = (int)roundf(scanX);
+            for (int y = gy - 1; y <= gy + 1; y++) {
+                petDrawCell(6 + px,  y, MINT_CORE); petDrawCell(7 + px,  y, MINT_CORE);
+                petDrawCell(18 + px, y, MINT_CORE); petDrawCell(19 + px, y, MINT_CORE);
+            }
+            // Determined tiny mouth
+            petDrawCell(11, 14, MINT_EDGE); petDrawCell(12, 14, MINT_CORE); petDrawCell(13, 14, MINT_CORE); petDrawCell(14, 14, MINT_EDGE);
+            break;
+        }
+
+        case PET_DRIVING: {
+            // Car / Driving Mode: Racing Sunglasses + Wind Streaks + LIVE IMU G-Force lean & brake reaction!
+            int leanX = constrain((int)roundf(driveAccelY * 3.5f), -3, 3);
+            int brakeY = constrain((int)roundf(driveAccelZ * 2.5f), -2, 2);
+            bool fast = (driveSpeedKmh >= 60.0f);
+            int gy = 8 + brakeY;
+
+            // Sleek wrap-around Racing Visor (shifts with turn G-force!)
+            lv_color_t visorEdge = fast ? ORANGE_HI : MINT_CORE;
+            lv_color_t visorCore = fast ? GOLD_CORE : BLUE_CORE;
+            for (int x = 4 + leanX; x <= 21 + leanX; x++) {
+                petDrawCell(x, gy - 2, visorEdge);
+                petDrawCell(x, gy + 1, visorEdge);
+            }
+            for (int x = 5 + leanX; x <= 20 + leanX; x++) {
+                bool gleam = ((x + (int)(now / 120)) % 9 == 0);
+                petDrawCell(x, gy - 1, gleam ? WHITE_HI : visorCore);
+                petDrawCell(x, gy,     visorCore);
+            }
+            // Visor nose notch
+            petDrawCell(12 + leanX, gy + 1, lv_color_hex(0x020508));
+            petDrawCell(13 + leanX, gy + 1, lv_color_hex(0x020508));
+
+            // Excited driving grin (widens when going fast!)
+            int mx = 12 + leanX, my = 13 + brakeY;
+            petDrawCell(mx - 2, my - 1, visorEdge);
+            petDrawCell(mx - 1, my,     MINT_CORE);
+            petDrawCell(mx,     my,     MINT_CORE);
+            petDrawCell(mx + 1, my,     MINT_CORE);
+            petDrawCell(mx + 2, my - 1, visorEdge);
+            if (fast) {
+                petDrawCell(mx - 1, my + 1, WHITE_HI); petDrawCell(mx, my + 1, WHITE_HI); petDrawCell(mx + 1, my + 1, WHITE_HI);
+            }
+
+            // Animated speed wind streaks flying past both edges!
+            int w1 = (int)((now / (fast ? 90 : 160)) % 5);
+            int w2 = (int)(((now + 200) / (fast ? 90 : 160)) % 5);
+            petDrawCell(0,  3 + w1, BLUE_CORE); petDrawCell(1,  3 + w1, MINT_DIM);
+            petDrawCell(25, 4 + w2, BLUE_CORE); petDrawCell(24, 4 + w2, MINT_DIM);
+            break;
+        }
+
+        case PET_WATER_REMINDER: {
+            // Hydration / Health Reminder: Happy eyes + sparkling Pixel Water Glass filling up!
+            int fillStep = (int)((now / 350) % 5);
+            petDrawHappyArc(5,  9, MINT_CORE, BLUE_CORE);
+            petDrawHappyArc(12, 9, MINT_CORE, BLUE_CORE);
+            petDrawCell(7, 14, MINT_CORE); petDrawCell(8, 15, MINT_CORE); petDrawCell(9, 15, MINT_CORE); petDrawCell(10, 14, MINT_CORE);
+
+            // Pixel Water Glass (x=17..23, y=7..15)
+            int gx = 17, gy = 7;
+            for (int y = gy; y <= gy + 7; y++) {
+                petDrawCell(gx,     y, WHITE_HI);
+                petDrawCell(gx + 6, y, WHITE_HI);
+            }
+            for (int x = gx; x <= gx + 6; x++) petDrawCell(x, gy + 7, WHITE_HI);
+            // Animated rising cyan/blue water inside glass!
+            int waterRows = 2 + fillStep;
+            for (int r = 0; r < waterRows && r < 6; r++) {
+                int wy = gy + 6 - r;
+                lv_color_t wc = (r == waterRows - 1) ? MINT_CORE : BLUE_CORE;
+                for (int x = gx + 1; x <= gx + 5; x++) petDrawCell(x, wy, wc);
+            }
+            // Falling water drop into glass!
+            int dropY = (int)((now / 180) % 4);
+            petDrawCell(gx + 3, 2 + dropY, MINT_CORE);
+            break;
+        }
     }
 
     lv_obj_invalidate(pet_canvas);
@@ -2158,9 +2329,6 @@ void CompanionUI::buildDeskPetTab(lv_obj_t *parent) {
     setPetExpression(PET_NORMAL);
 }
 
-static void renderClawdPixelCharacter(uint32_t now);
-static void renderCodexPixelCharacter(uint32_t now);
-
 void CompanionUI::setPetExpression(PetExpression expr) {
     uint32_t now = millis();
     if (expr == PET_SLEEPING && currentExpression != PET_SLEEPING) {
@@ -2168,595 +2336,7 @@ void CompanionUI::setPetExpression(PetExpression expr) {
     }
     currentExpression = expr;
     expressionStartTime = now;
-    // Trigger Clawd & Codex special reactions
-    if (expr == PET_HAPPY) {
-        clawdDanceUntil = now + 2400;
-        codexSuccessUntil = now + 2400;
-    } else if (expr == PET_CURIOUS) {
-        clawdWaveUntil = now + 1600;
-        codexCodingUntil = now + 1800;
-    }
-    // Render whichever character tab is currently active into the shared pixel buffer
-    uint16_t actTab = tabview ? lv_tabview_get_tab_act(tabview) : 2;
-    if (actTab == 3) {
-        renderClawdPixelCharacter(now);
-    } else if (actTab == 4) {
-        renderCodexPixelCharacter(now);
-    } else {
-        renderPetPixelFace(now);
-    }
-}
-
-// ==========================================
-// 7. CLAWD TAB (Claude Code Terracotta Pixel Mascot)
-// ==========================================
-static inline void clawdClear(uint16_t bg565) {
-    if (!clawd_canvas_buf) return;
-    int total = PET_CANVAS_W * PET_CANVAS_H;
-    for (int i = 0; i < total; i++) {
-        clawd_canvas_buf[i].full = bg565;
-    }
-}
-
-static inline void clawdDrawCell(int col, int row, lv_color_t col565) {
-    if (!clawd_canvas_buf || col < 0 || col >= PET_GRID_W || row < 0 || row >= PET_GRID_H) return;
-    int x0 = col * PET_CELL + 1;
-    int y0 = row * PET_CELL + 1;
-    uint16_t raw = col565.full;
-    for (int y = y0; y < y0 + (PET_CELL - 2); y++) {
-        lv_color_t *line = &clawd_canvas_buf[y * PET_CANVAS_W + x0];
-        for (int x = 0; x < (PET_CELL - 2); x++) {
-            line[x].full = raw;
-        }
-    }
-}
-
-static void clawdDrawGlyphZ(int x, int y, bool big, lv_color_t col) {
-    if (big) {
-        for (int i = 0; i < 4; i++) {
-            clawdDrawCell(x + i, y, col);
-            clawdDrawCell(x + i, y + 4, col);
-        }
-        clawdDrawCell(x + 2, y + 1, col);
-        clawdDrawCell(x + 1, y + 2, col);
-        clawdDrawCell(x + 1, y + 3, col);
-    } else {
-        clawdDrawCell(x, y, col); clawdDrawCell(x + 1, y, col); clawdDrawCell(x + 2, y, col);
-        clawdDrawCell(x + 1, y + 1, col);
-        clawdDrawCell(x, y + 2, col); clawdDrawCell(x + 1, y + 2, col); clawdDrawCell(x + 2, y + 2, col);
-    }
-}
-
-static void clawdDrawSparkle(int cx, int cy, int frame, lv_color_t col, lv_color_t dimCol) {
-    // Claude's signature rotating ✳ / ✻ thinking sparkle!
-    clawdDrawCell(cx, cy, col);
-    if ((frame & 1) == 0) {
-        // + orientation
-        clawdDrawCell(cx - 1, cy, col); clawdDrawCell(cx + 1, cy, col);
-        clawdDrawCell(cx, cy - 1, col); clawdDrawCell(cx, cy + 1, col);
-        clawdDrawCell(cx - 2, cy, dimCol); clawdDrawCell(cx + 2, cy, dimCol);
-    } else {
-        // x orientation
-        clawdDrawCell(cx - 1, cy - 1, col); clawdDrawCell(cx + 1, cy - 1, col);
-        clawdDrawCell(cx - 1, cy + 1, col); clawdDrawCell(cx + 1, cy + 1, col);
-    }
-}
-
-static void clawdDrawMiniHeart(int cx, int cy, lv_color_t col) {
-    clawdDrawCell(cx - 1, cy - 1, col); clawdDrawCell(cx + 1, cy - 1, col);
-    clawdDrawCell(cx - 2, cy, col); clawdDrawCell(cx - 1, cy, col); clawdDrawCell(cx, cy, col);
-    clawdDrawCell(cx + 1, cy, col); clawdDrawCell(cx + 2, cy, col);
-    clawdDrawCell(cx - 1, cy + 1, col); clawdDrawCell(cx, cy + 1, col); clawdDrawCell(cx + 1, cy + 1, col);
-    clawdDrawCell(cx, cy + 2, col);
-}
-
-static void renderClawdPixelCharacter(uint32_t now) {
-    if (!clawd_canvas || !clawd_canvas_buf) return;
-
-    const lv_color_t BG_COL      = lv_color_hex(0x090807);
-    const lv_color_t TERRA_MAIN  = lv_color_hex(0xD97757); // Iconic Claude Terracotta Orange
-    const lv_color_t TERRA_LIGHT = lv_color_hex(0xF09B7E); // Warm top highlight
-    const lv_color_t TERRA_DARK  = lv_color_hex(0xA64E33); // Bottom / leg shade
-    const lv_color_t TERRA_DIM   = lv_color_hex(0x7C3E2A); // Calm dim terracotta for sleep
-    const lv_color_t EYE_DARK    = lv_color_hex(0x140E0C); // Deep dark retro pixel eyes
-    const lv_color_t SPARK_GOLD  = lv_color_hex(0xFBBF24); // Claude Thinking Sparkle gold
-    const lv_color_t SPARK_DIM   = lv_color_hex(0x92400E);
-    const lv_color_t ALERT_RED   = lv_color_hex(0xFF4D6D);
-    const lv_color_t LOVE_PINK   = lv_color_hex(0xF472B6);
-    const lv_color_t CHEEK_ROSY  = lv_color_hex(0xFB7185);
-    const lv_color_t DIZZY_PURP  = lv_color_hex(0xC084FC);
-    const lv_color_t SHADOW_COL  = lv_color_hex(0x1F1612);
-
-    clawdClear(BG_COL.full);
-
-    bool isThinking = (currentExpression == PET_NORMAL && now < clawdThinkingUntil);
-    bool isDancing  = ((currentExpression == PET_HAPPY || currentExpression == PET_TICKLED) || (now < clawdDanceUntil && currentExpression == PET_NORMAL));
-    bool isWaving   = (currentExpression == PET_CURIOUS || now < clawdWaveUntil);
-    bool isWalking  = (currentExpression == PET_NORMAL && fabsf(clawdWalkTargetX - clawdWalkX) > 0.35f);
-
-    // Compute body origin (bx = center col ~12, by = top row of body ~6)
-    int bx = 12 + (int)roundf(clawdWalkX);
-    int by = 6;
-    int shakeX = 0;
-
-    if (currentExpression == PET_SLEEPING) {
-        by = 9; // Settled down low on the floor
-    } else if (currentExpression == PET_SLEEPY) {
-        uint32_t cyc = now % 3200;
-        by = 7 + ((cyc < 2400) ? (int)(cyc * 2 / 2400) : 0);
-    } else if (currentExpression == PET_BORED) {
-        by = 8; // Slouched down
-    } else if (currentExpression == PET_TICKLED) {
-        shakeX = (int)roundf(sinf(now * 0.030f) * 1.0f);
-        by = 5 + ((now / 110) % 2);
-    } else if (isDancing) {
-        by = 5 + ((now / 160) % 2);
-    } else if (currentExpression == PET_SURPRISED) {
-        by = (now - expressionStartTime < 300) ? 4 : 6;
-    } else if (currentExpression == PET_GRUMPY) {
-        if (now - expressionStartTime < 1600) {
-            shakeX = ((now / 45) % 2 == 0) ? 1 : -1;
-        }
-    } else if (currentExpression == PET_DIZZY) {
-        float ang = (now % 800) * (2.0f * 3.14159f / 800.0f);
-        shakeX = (int)roundf(cosf(ang) * 1.5f);
-        by = 6 + (int)roundf(sinf(ang) * 1.0f);
-    } else if (isWalking) {
-        by = 6 - ((now / 140) % 2);
-    } else {
-        // Gentle idle breathing bob
-        by = 6 + ((sinf(now * 0.0028f) > 0.3f) ? 1 : 0);
-    }
-
-    bx = constrain(bx + shakeX, 6, 19);
-
-    lv_color_t bodyCol  = (currentExpression == PET_SLEEPING) ? TERRA_DIM : TERRA_MAIN;
-    lv_color_t topCol   = (currentExpression == PET_SLEEPING) ? TERRA_DARK : TERRA_LIGHT;
-    lv_color_t shadeCol = TERRA_DARK;
-
-    // 1. Subtle floor shadow
-    int floorRow = 15;
-    for (int dx = -5; dx <= 5; dx++) {
-        clawdDrawCell(bx + dx, floorRow, SHADOW_COL);
-    }
-
-    // 2. Iconic Clawd Blocky Body (10 wide x 6 tall: bx-4 .. bx+5, by .. by+5)
-    for (int r = 0; r < 6; r++) {
-        for (int c = -4; c <= 5; c++) {
-            lv_color_t col = (r == 0) ? topCol : ((r == 5) ? shadeCol : bodyCol);
-            clawdDrawCell(bx + c, by + r, col);
-        }
-    }
-
-    // 3. Cute Side Arms (left at bx-6..bx-5, right at bx+6..bx+7)
-    int armLY = by + 2;
-    int armRY = by + 2;
-    if (isDancing || currentExpression == PET_TICKLED) {
-        bool up = ((now / 160) % 2 == 0);
-        armLY = by + (up ? 0 : 2);
-        armRY = by + (up ? 2 : 0);
-    } else if (currentExpression == PET_SURPRISED) {
-        armLY = by; armRY = by;
-    } else if (isWaving) {
-        armRY = by + (((now / 180) % 2 == 0) ? 0 : 1);
-    } else if (currentExpression == PET_SLEEPING || currentExpression == PET_BORED || currentExpression == PET_SAD) {
-        armLY = by + 3; armRY = by + 3;
-    }
-    // Draw left arm (2x2) & right arm (2x2)
-    clawdDrawCell(bx - 6, armLY,     bodyCol); clawdDrawCell(bx - 5, armLY,     bodyCol);
-    clawdDrawCell(bx - 6, armLY + 1, shadeCol); clawdDrawCell(bx - 5, armLY + 1, bodyCol);
-    clawdDrawCell(bx + 6, armRY,     bodyCol); clawdDrawCell(bx + 7, armRY,     bodyCol);
-    clawdDrawCell(bx + 6, armRY + 1, bodyCol); clawdDrawCell(bx + 7, armRY + 1, shadeCol);
-
-    // 4. Iconic 4 Little Legs (cols: bx-4, bx-2, bx+3, bx+5)
-    int legBaseY = by + 6;
-    if (currentExpression != PET_SLEEPING) {
-        int step = (isWalking || isDancing || currentExpression == PET_TICKLED) ? ((now / 150) & 1) : 0;
-        static const int8_t legCols[4] = {-4, -2, 3, 5};
-        for (int i = 0; i < 4; i++) {
-            int lift = ((i & 1) == step && (isWalking || isDancing || currentExpression == PET_TICKLED)) ? 1 : 0;
-            int len = 2 - lift;
-            for (int l = 0; l < len; l++) {
-                clawdDrawCell(bx + legCols[i], legBaseY + l, shadeCol);
-            }
-        }
-    } else {
-        // Tucked legs when sleeping
-        clawdDrawCell(bx - 4, legBaseY, TERRA_DIM);
-        clawdDrawCell(bx - 2, legBaseY, TERRA_DIM);
-        clawdDrawCell(bx + 3, legBaseY, TERRA_DIM);
-        clawdDrawCell(bx + 5, legBaseY, TERRA_DIM);
-    }
-
-    // 5. Expressive Eyes on Clawd's Face!
-    int gazeDx = constrain((int)roundf(petSmoothX / 12.0f), -1, 1);
-    int gazeDy = constrain((int)roundf(petSmoothY / 12.0f), -1, 1);
-    int eLx = bx - 2 + gazeDx;
-    int eRx = bx + 3 + gazeDx;
-    int eY  = by + 2 + (isThinking ? -1 : gazeDy);
-
-    bool blinkNow = isBlinking &&
-        (currentExpression == PET_NORMAL || currentExpression == PET_CURIOUS ||
-         currentExpression == PET_GRUMPY || currentExpression == PET_SAD ||
-         currentExpression == PET_BORED  || currentExpression == PET_SLEEPY);
-
-    if (blinkNow || currentExpression == PET_SLEEPING) {
-        // Closed horizontal eyes
-        clawdDrawCell(eLx - 1, by + 3, EYE_DARK); clawdDrawCell(eLx, by + 3, EYE_DARK);
-        clawdDrawCell(eRx,     by + 3, EYE_DARK); clawdDrawCell(eRx + 1, by + 3, EYE_DARK);
-    } else if (currentExpression == PET_HAPPY || currentExpression == PET_TICKLED) {
-        // Happy ^ ^ eyes + rosy cheeks!
-        clawdDrawCell(eLx - 1, by + 3, EYE_DARK); clawdDrawCell(eLx, by + 2, EYE_DARK); clawdDrawCell(eLx + 1, by + 3, EYE_DARK);
-        clawdDrawCell(eRx - 1, by + 3, EYE_DARK); clawdDrawCell(eRx, by + 2, EYE_DARK); clawdDrawCell(eRx + 1, by + 3, EYE_DARK);
-        clawdDrawCell(bx - 4, by + 4, CHEEK_ROSY); clawdDrawCell(bx + 5, by + 4, CHEEK_ROSY);
-    } else if (currentExpression == PET_LOVE) {
-        // Glowing pink eyes + blush cheeks + floating heart above head!
-        clawdDrawCell(eLx, by + 2, LOVE_PINK); clawdDrawCell(eLx, by + 3, LOVE_PINK);
-        clawdDrawCell(eRx, by + 2, LOVE_PINK); clawdDrawCell(eRx, by + 3, LOVE_PINK);
-        clawdDrawCell(bx - 4, by + 4, CHEEK_ROSY); clawdDrawCell(bx + 5, by + 4, CHEEK_ROSY);
-        int hy = 2 + (((now / 350) % 2 == 0) ? 0 : -1);
-        clawdDrawMiniHeart(bx, hy, LOVE_PINK);
-    } else if (currentExpression == PET_GRUMPY) {
-        // Angry slanted eyes + red ! alert above head!
-        clawdDrawCell(eLx - 1, by + 1, EYE_DARK); clawdDrawCell(eLx, by + 2, EYE_DARK); clawdDrawCell(eLx, by + 3, EYE_DARK);
-        clawdDrawCell(eRx + 1, by + 1, EYE_DARK); clawdDrawCell(eRx, by + 2, EYE_DARK); clawdDrawCell(eRx, by + 3, EYE_DARK);
-        // Red exclamation mark '!' above head
-        clawdDrawCell(bx + 1, 1, ALERT_RED); clawdDrawCell(bx + 1, 2, ALERT_RED);
-        clawdDrawCell(bx + 1, 4, ALERT_RED);
-    } else if (currentExpression == PET_SURPRISED) {
-        // Wide eyes + golden '!' above head
-        clawdDrawCell(eLx, by + 1, EYE_DARK); clawdDrawCell(eLx, by + 2, EYE_DARK); clawdDrawCell(eLx, by + 3, EYE_DARK);
-        clawdDrawCell(eRx, by + 1, EYE_DARK); clawdDrawCell(eRx, by + 2, EYE_DARK); clawdDrawCell(eRx, by + 3, EYE_DARK);
-        clawdDrawCell(bx + 1, 1, SPARK_GOLD); clawdDrawCell(bx + 1, 2, SPARK_GOLD);
-        clawdDrawCell(bx + 1, 4, SPARK_GOLD);
-    } else if (currentExpression == PET_DIZZY) {
-        // Spinning purple/dark dizzy eyes
-        int p = (now / 120) & 1;
-        clawdDrawCell(eLx, by + 2 + p, DIZZY_PURP); clawdDrawCell(eLx, by + 3 - p, EYE_DARK);
-        clawdDrawCell(eRx, by + 3 - p, DIZZY_PURP); clawdDrawCell(eRx, by + 2 + p, EYE_DARK);
-    } else if (currentExpression == PET_BORED || currentExpression == PET_SLEEPY) {
-        // Half-closed sleepy/bored eyes
-        clawdDrawCell(eLx - 1, by + 3, EYE_DARK); clawdDrawCell(eLx, by + 3, EYE_DARK);
-        clawdDrawCell(eRx,     by + 3, EYE_DARK); clawdDrawCell(eRx + 1, by + 3, EYE_DARK);
-    } else if (currentExpression == PET_SAD) {
-        clawdDrawCell(eLx, by + 3, EYE_DARK); clawdDrawCell(eLx, by + 4, EYE_DARK);
-        clawdDrawCell(eRx, by + 3, EYE_DARK); clawdDrawCell(eRx, by + 4, EYE_DARK);
-    } else {
-        // Classic iconic Clawd 1x2 dark pixel eyes!
-        int eyClamped = constrain(eY, by + 1, by + 3);
-        clawdDrawCell(eLx, eyClamped, EYE_DARK); clawdDrawCell(eLx, eyClamped + 1, EYE_DARK);
-        clawdDrawCell(eRx, eyClamped, EYE_DARK); clawdDrawCell(eRx, eyClamped + 1, EYE_DARK);
-    }
-
-    // 6. Extra Floating Effects above Clawd!
-    if (isThinking) {
-        // Claude's iconic rotating ✳ thinking sparkle!
-        int spFrame = (now / 200) & 3;
-        clawdDrawSparkle(bx + 5, 2, spFrame, SPARK_GOLD, SPARK_DIM);
-    } else if (isDancing) {
-        // Celebratory sparkles popping on both sides!
-        int sp = (now / 180) & 1;
-        clawdDrawCell(bx - 7, 3 + sp, SPARK_GOLD);
-        clawdDrawCell(bx + 8, 4 - sp, SPARK_GOLD);
-        clawdDrawCell(bx + 1, 2 + sp, TERRA_LIGHT);
-    } else if (currentExpression == PET_SLEEPING) {
-        // Floating warm-peach z Z
-        int p1 = (int)(((now % 2600) / 2600.0f) * 4.0f);
-        int p2 = (int)((((now + 1300) % 2600) / 2600.0f) * 4.0f);
-        clawdDrawGlyphZ(bx + 5, 5 - p1, false, TERRA_DARK);
-        clawdDrawGlyphZ(bx + 8, 4 - p2, true,  TERRA_LIGHT);
-    }
-
-    lv_obj_invalidate(clawd_canvas);
-}
-
-void CompanionUI::buildClawdTab(lv_obj_t *parent) {
-    lv_obj_set_style_bg_color(parent, lv_color_hex(0x090807), 0);
-    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
-
-    // Warm dark Claude-style OLED frame (shares full interactive touch engine!)
-    clawd_chassis = lv_obj_create(parent);
-    lv_obj_set_size(clawd_chassis, 224, 256);
-    lv_obj_align(clawd_chassis, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(clawd_chassis, lv_color_hex(0x090807), 0);
-    lv_obj_set_style_border_color(clawd_chassis, lv_color_hex(0x3B231A), 0);
-    lv_obj_set_style_border_width(clawd_chassis, 2, 0);
-    lv_obj_set_style_radius(clawd_chassis, 26, 0);
-    lv_obj_set_style_pad_all(clawd_chassis, 0, 0);
-    lv_obj_clear_flag(clawd_chassis, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(clawd_chassis, pet_touch_cb, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(clawd_chassis, pet_touch_cb, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(clawd_chassis, pet_touch_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(clawd_chassis, pet_touch_cb, LV_EVENT_PRESS_LOST, NULL);
-
-    // Reuse the shared 208x144 pixel canvas buffer (saves 60KB internal RAM!)
-    clawd_canvas_buf = pet_canvas_buf;
-
-    if (clawd_canvas_buf) {
-        clawd_canvas = lv_canvas_create(clawd_chassis);
-        lv_canvas_set_buffer(clawd_canvas, clawd_canvas_buf, PET_CANVAS_W, PET_CANVAS_H, LV_IMG_CF_TRUE_COLOR);
-        lv_obj_align(clawd_canvas, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_clear_flag(clawd_canvas, LV_OBJ_FLAG_CLICKABLE);
-    }
-
-    clawdNextActionMs = millis() + 4500;
-}
-
-// ==========================================
-// 8. CODEX TAB (OpenAI Codex Cyber-Terminal Hover Bot)
-// ==========================================
-static inline void codexClear(uint16_t bg565) {
-    if (!codex_canvas_buf) return;
-    int total = PET_CANVAS_W * PET_CANVAS_H;
-    for (int i = 0; i < total; i++) {
-        codex_canvas_buf[i].full = bg565;
-    }
-}
-
-static inline void codexDrawCell(int col, int row, lv_color_t col565) {
-    if (!codex_canvas_buf || col < 0 || col >= PET_GRID_W || row < 0 || row >= PET_GRID_H) return;
-    int x0 = col * PET_CELL + 1;
-    int y0 = row * PET_CELL + 1;
-    uint16_t raw = col565.full;
-    for (int y = y0; y < y0 + (PET_CELL - 2); y++) {
-        lv_color_t *line = &codex_canvas_buf[y * PET_CANVAS_W + x0];
-        for (int x = 0; x < (PET_CELL - 2); x++) {
-            line[x].full = raw;
-        }
-    }
-}
-
-static void renderCodexPixelCharacter(uint32_t now) {
-    if (!codex_canvas || !codex_canvas_buf) return;
-
-    const lv_color_t BG_COL       = lv_color_hex(0x06070B);
-    const lv_color_t SHELL_INDIGO = lv_color_hex(0x6366F1); // Codex Electric Indigo
-    const lv_color_t SHELL_LIGHT  = lv_color_hex(0xA5B4FC); // Crisp top rim highlight
-    const lv_color_t SHELL_DARK   = lv_color_hex(0x3730A3); // Deep indigo shade
-    const lv_color_t SHELL_DIM    = lv_color_hex(0x27235C); // Calm sleep shell
-    const lv_color_t VISOR_BG     = lv_color_hex(0x0A0D18); // Dark terminal visor screen
-    const lv_color_t EMERALD      = lv_color_hex(0x10B981); // OpenAI Signature Emerald
-    const lv_color_t EMERALD_HI   = lv_color_hex(0x6EE7B7); // Bright terminal green-cyan
-    const lv_color_t ICE_WHITE    = lv_color_hex(0xF8FAFC);
-    const lv_color_t ALERT_RED    = lv_color_hex(0xFF4D6D);
-    const lv_color_t LOVE_PINK    = lv_color_hex(0xF472B6);
-    const lv_color_t CHEEK_PINK   = lv_color_hex(0xFB7185);
-    const lv_color_t PURP_GLITCH  = lv_color_hex(0xC084FC);
-    const lv_color_t THRUST_CYAN  = lv_color_hex(0x38BDF8);
-
-    codexClear(BG_COL.full);
-
-    bool isCoding  = (currentExpression == PET_NORMAL && now < codexCodingUntil);
-    bool isSuccess = ((currentExpression == PET_HAPPY) || (currentExpression == PET_NORMAL && now < codexSuccessUntil));
-
-    // Smooth anti-gravity hover motion!
-    int cx = 12;
-    int by = 4;
-    int shakeX = 0;
-
-    if (currentExpression == PET_SLEEPING) {
-        by = 7; // Powered down, resting low
-    } else if (currentExpression == PET_SLEEPY) {
-        uint32_t cyc = now % 3200;
-        by = 5 + ((cyc < 2400) ? (int)(cyc * 2 / 2400) : 0);
-    } else if (currentExpression == PET_BORED) {
-        by = 6;
-    } else if (currentExpression == PET_TICKLED) {
-        shakeX = (int)roundf(sinf(now * 0.030f) * 1.0f);
-        by = 3 + ((now / 110) % 2);
-    } else if (isSuccess) {
-        by = 3 + ((now / 160) % 2);
-    } else if (currentExpression == PET_SURPRISED) {
-        by = (now - expressionStartTime < 300) ? 2 : 4;
-    } else if (currentExpression == PET_GRUMPY) {
-        if (now - expressionStartTime < 1600) {
-            shakeX = ((now / 45) % 2 == 0) ? 1 : -1;
-        }
-    } else if (currentExpression == PET_DIZZY) {
-        float ang = (now % 800) * (2.0f * 3.14159f / 800.0f);
-        shakeX = (int)roundf(cosf(ang) * 1.6f);
-        by = 4 + (int)roundf(sinf(ang) * 1.2f);
-    } else {
-        // Smooth anti-gravity hover bob
-        by = 4 + (int)roundf(sinf(now * 0.0032f) * 1.0f);
-    }
-
-    cx = constrain(cx + shakeX, 7, 18);
-
-    lv_color_t frameCol = (currentExpression == PET_SLEEPING) ? SHELL_DIM :
-                          (currentExpression == PET_GRUMPY)   ? ALERT_RED :
-                          (isSuccess)                         ? EMERALD   : SHELL_INDIGO;
-    lv_color_t topCol   = (currentExpression == PET_SLEEPING) ? SHELL_DIM :
-                          (currentExpression == PET_GRUMPY)   ? ALERT_RED :
-                          (isSuccess)                         ? EMERALD_HI : SHELL_LIGHT;
-    lv_color_t shadeCol = (currentExpression == PET_SLEEPING) ? SHELL_DIM : SHELL_DARK;
-
-    // 1. Cyber-Bot Rounded Head Frame (14 wide x 9 tall: cx-6..cx+7, by..by+8)
-    for (int r = 0; r < 9; r++) {
-        for (int c = -6; c <= 7; c++) {
-            // Chamfered cyber corners
-            if ((r == 0 || r == 8) && (c == -6 || c == 7)) continue;
-            bool isBorder = (r == 0 || r == 8 || c == -6 || c == 7 ||
-                             (r == 1 && (c == -5 || c == 6)) || (r == 7 && (c == -5 || c == 6)));
-            if (isBorder) {
-                lv_color_t col = (r == 0) ? topCol : ((r == 8) ? shadeCol : frameCol);
-                codexDrawCell(cx + c, by + r, col);
-            } else {
-                codexDrawCell(cx + c, by + r, VISOR_BG);
-            }
-        }
-    }
-
-    // 2. Floating Side Cyber-Ear Pods (cx-8 and cx+9)
-    int podY = by + 3;
-    if (isSuccess || currentExpression == PET_TICKLED) {
-        podY = by + 1 + ((now / 150) % 2);
-    } else if (currentExpression == PET_SLEEPING || currentExpression == PET_SAD) {
-        podY = by + 5;
-    }
-    lv_color_t podCol = (currentExpression == PET_SLEEPING) ? SHELL_DIM :
-                        (currentExpression == PET_GRUMPY)   ? ALERT_RED : EMERALD;
-    codexDrawCell(cx - 8, podY,     podCol);
-    codexDrawCell(cx - 8, podY + 1, shadeCol);
-    codexDrawCell(cx + 9, podY,     podCol);
-    codexDrawCell(cx + 9, podY + 1, shadeCol);
-
-    // 3. Anti-Gravity Hover Thruster Glow underneath (powered off during deep sleep)
-    if (currentExpression != PET_SLEEPING) {
-        int pulse = (now / 130) & 1;
-        lv_color_t tCol = (currentExpression == PET_GRUMPY) ? ALERT_RED :
-                          (isSuccess) ? EMERALD_HI : THRUST_CYAN;
-        codexDrawCell(cx - 2, by + 10, tCol);
-        codexDrawCell(cx + 3, by + 10, tCol);
-        if (pulse == 0) {
-            codexDrawCell(cx - 1, by + 11, SHELL_INDIGO);
-            codexDrawCell(cx + 2, by + 11, SHELL_INDIGO);
-        } else {
-            codexDrawCell(cx,     by + 11, tCol);
-            codexDrawCell(cx + 1, by + 11, tCol);
-        }
-    }
-
-    // 4. Expressive Terminal Visor Face inside (cx-4..cx+5, by+2..by+6)
-    int gazeDx = constrain((int)roundf(petSmoothX / 11.0f), -1, 1);
-    int gazeDy = constrain((int)roundf(petSmoothY / 12.0f), -1, 1);
-    int eLx = cx - 2 + gazeDx;
-    int eRx = cx + 3 + gazeDx;
-    int eY  = by + 3 + gazeDy;
-
-    bool blinkNow = isBlinking &&
-        (currentExpression == PET_NORMAL || currentExpression == PET_CURIOUS ||
-         currentExpression == PET_GRUMPY || currentExpression == PET_SAD ||
-         currentExpression == PET_BORED  || currentExpression == PET_SLEEPY);
-
-    if (isCoding && !blinkNow) {
-        // Signature Codex '>_ ' terminal coding prompt + animated code stream!
-        // '>' prompt on left
-        codexDrawCell(cx - 4, by + 2, EMERALD_HI);
-        codexDrawCell(cx - 3, by + 3, EMERALD_HI);
-        codexDrawCell(cx - 4, by + 4, EMERALD_HI);
-        // Blinking '_' cursor
-        if ((now / 260) % 2 == 0) {
-            codexDrawCell(cx - 1, by + 4, ICE_WHITE);
-            codexDrawCell(cx,     by + 4, ICE_WHITE);
-        }
-        // Animated streaming code bits on right side of visor
-        int tickBit = (now / 150);
-        for (int row = 0; row < 3; row++) {
-            int len = 1 + ((tickBit + row * 2) % 3);
-            for (int k = 0; k < len; k++) {
-                codexDrawCell(cx + 2 + k, by + 2 + row, (row == 1) ? EMERALD_HI : SHELL_LIGHT);
-            }
-        }
-        // Orbiting neural node above head!
-        int orbX = cx + (int)roundf(cosf(now * 0.008f) * 5.0f);
-        codexDrawCell(orbX, max(0, by - 2), EMERALD_HI);
-    } else if (blinkNow || currentExpression == PET_SLEEPING) {
-        lv_color_t bCol = (currentExpression == PET_SLEEPING) ? SHELL_LIGHT : EMERALD_HI;
-        codexDrawCell(eLx - 1, by + 4, bCol); codexDrawCell(eLx, by + 4, bCol);
-        codexDrawCell(eRx,     by + 4, bCol); codexDrawCell(eRx + 1, by + 4, bCol);
-    } else if (currentExpression == PET_HAPPY || currentExpression == PET_TICKLED) {
-        // Joyful ^ ^ emerald visor arcs + rosy pixel cheeks + tiny smile
-        codexDrawCell(eLx - 1, by + 4, EMERALD_HI); codexDrawCell(eLx, by + 3, EMERALD_HI); codexDrawCell(eLx + 1, by + 4, EMERALD_HI);
-        codexDrawCell(eRx - 1, by + 4, EMERALD_HI); codexDrawCell(eRx, by + 3, EMERALD_HI); codexDrawCell(eRx + 1, by + 4, EMERALD_HI);
-        codexDrawCell(cx - 4, by + 5, CHEEK_PINK); codexDrawCell(cx + 5, by + 5, CHEEK_PINK);
-        codexDrawCell(cx, by + 6, ICE_WHITE); codexDrawCell(cx + 1, by + 6, ICE_WHITE);
-    } else if (currentExpression == PET_LOVE) {
-        // Glowing pink heart visor eyes + floating heart
-        codexDrawCell(cx - 3, by + 3, LOVE_PINK); codexDrawCell(cx - 1, by + 3, LOVE_PINK);
-        codexDrawCell(cx - 3, by + 4, LOVE_PINK); codexDrawCell(cx - 2, by + 4, LOVE_PINK); codexDrawCell(cx - 1, by + 4, LOVE_PINK);
-        codexDrawCell(cx - 2, by + 5, LOVE_PINK);
-        codexDrawCell(cx + 2, by + 3, LOVE_PINK); codexDrawCell(cx + 4, by + 3, LOVE_PINK);
-        codexDrawCell(cx + 2, by + 4, LOVE_PINK); codexDrawCell(cx + 3, by + 4, LOVE_PINK); codexDrawCell(cx + 4, by + 4, LOVE_PINK);
-        codexDrawCell(cx + 3, by + 5, LOVE_PINK);
-        int hy = max(0, by - 2 - (((now / 350) % 2 == 0) ? 0 : 1));
-        codexDrawCell(cx, hy, LOVE_PINK); codexDrawCell(cx + 1, hy, LOVE_PINK);
-    } else if (currentExpression == PET_GRUMPY) {
-        // Red syntax-error visor eyes (> <) + red '!' alert above!
-        codexDrawCell(cx - 3, by + 2, ALERT_RED); codexDrawCell(cx - 2, by + 3, ALERT_RED); codexDrawCell(cx - 3, by + 4, ALERT_RED);
-        codexDrawCell(cx + 4, by + 2, ALERT_RED); codexDrawCell(cx + 3, by + 3, ALERT_RED); codexDrawCell(cx + 4, by + 4, ALERT_RED);
-        codexDrawCell(cx - 1, by + 6, ALERT_RED); codexDrawCell(cx, by + 5, ALERT_RED); codexDrawCell(cx + 1, by + 5, ALERT_RED); codexDrawCell(cx + 2, by + 6, ALERT_RED);
-        codexDrawCell(cx, max(0, by - 3), ALERT_RED); codexDrawCell(cx, max(0, by - 2), ALERT_RED);
-    } else if (currentExpression == PET_SURPRISED) {
-        // Wide ice-white visor O O + open mouth
-        codexDrawCell(eLx, by + 2, ICE_WHITE); codexDrawCell(eLx, by + 3, ICE_WHITE); codexDrawCell(eLx, by + 4, ICE_WHITE);
-        codexDrawCell(eRx, by + 2, ICE_WHITE); codexDrawCell(eRx, by + 3, ICE_WHITE); codexDrawCell(eRx, by + 4, ICE_WHITE);
-        codexDrawCell(cx, by + 6, EMERALD_HI); codexDrawCell(cx + 1, by + 6, EMERALD_HI);
-    } else if (currentExpression == PET_DIZZY) {
-        // Glitching purple visor eyes
-        int p = (now / 110) & 1;
-        codexDrawCell(eLx - p, by + 3, PURP_GLITCH); codexDrawCell(eLx + p, by + 4, ICE_WHITE);
-        codexDrawCell(eRx + p, by + 3, PURP_GLITCH); codexDrawCell(eRx - p, by + 4, ICE_WHITE);
-        codexDrawCell(cx - 1, by + 6, PURP_GLITCH); codexDrawCell(cx + 1, by + 6, PURP_GLITCH);
-    } else if (currentExpression == PET_BORED || currentExpression == PET_SLEEPY) {
-        // Half-lidded cool indigo visor
-        codexDrawCell(eLx - 1, by + 4, SHELL_LIGHT); codexDrawCell(eLx, by + 4, SHELL_LIGHT);
-        codexDrawCell(eRx,     by + 4, SHELL_LIGHT); codexDrawCell(eRx + 1, by + 4, SHELL_LIGHT);
-        codexDrawCell(cx, by + 6, SHELL_INDIGO); codexDrawCell(cx + 1, by + 6, SHELL_INDIGO);
-    } else if (currentExpression == PET_SAD) {
-        codexDrawCell(eLx, by + 4, THRUST_CYAN); codexDrawCell(eLx, by + 5, THRUST_CYAN);
-        codexDrawCell(eRx, by + 4, THRUST_CYAN); codexDrawCell(eRx, by + 5, THRUST_CYAN);
-    } else {
-        // Normal / Curious: Crisp glowing emerald-white eyes + blinking terminal '_' mouth!
-        int ey = constrain(eY, by + 2, by + 4);
-        codexDrawCell(eLx, ey, ICE_WHITE); codexDrawCell(eLx, ey + 1, EMERALD_HI);
-        codexDrawCell(eRx, ey, ICE_WHITE); codexDrawCell(eRx, ey + 1, EMERALD_HI);
-        if (currentExpression == PET_CURIOUS) {
-            // Make one eye taller when curious
-            codexDrawCell(eLx, max(by + 2, ey - 1), ICE_WHITE);
-        }
-        // Subtle blinking terminal prompt cursor '_' as mouth!
-        if ((now / 550) % 2 == 0) {
-            codexDrawCell(cx, by + 6, EMERALD);
-            codexDrawCell(cx + 1, by + 6, EMERALD);
-        }
-    }
-
-    // 5. Floating Sleep z Z or Success Checkmark Sparkle
-    if (currentExpression == PET_SLEEPING) {
-        int p1 = (int)(((now % 2600) / 2600.0f) * 3.0f);
-        int p2 = (int)((((now + 1300) % 2600) / 2600.0f) * 3.0f);
-        clawdDrawGlyphZ(cx + 6, 4 - p1, false, SHELL_INDIGO);
-        clawdDrawGlyphZ(cx + 9, 3 - p2, true,  SHELL_LIGHT);
-    } else if (isSuccess) {
-        int sp = (now / 180) & 1;
-        codexDrawCell(cx - 7, 1 + sp, EMERALD_HI);
-        codexDrawCell(cx + 8, 2 - sp, EMERALD_HI);
-    }
-
-    lv_obj_invalidate(codex_canvas);
-}
-
-void CompanionUI::buildCodexTab(lv_obj_t *parent) {
-    lv_obj_set_style_bg_color(parent, lv_color_hex(0x06070B), 0);
-    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
-
-    // Sleek OpenAI Codex obsidian-indigo frame (shares full interactive touch engine!)
-    codex_chassis = lv_obj_create(parent);
-    lv_obj_set_size(codex_chassis, 224, 256);
-    lv_obj_align(codex_chassis, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(codex_chassis, lv_color_hex(0x06070B), 0);
-    lv_obj_set_style_border_color(codex_chassis, lv_color_hex(0x23265A), 0);
-    lv_obj_set_style_border_width(codex_chassis, 2, 0);
-    lv_obj_set_style_radius(codex_chassis, 26, 0);
-    lv_obj_set_style_pad_all(codex_chassis, 0, 0);
-    lv_obj_clear_flag(codex_chassis, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(codex_chassis, pet_touch_cb, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(codex_chassis, pet_touch_cb, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(codex_chassis, pet_touch_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(codex_chassis, pet_touch_cb, LV_EVENT_PRESS_LOST, NULL);
-
-    // Reuse the shared 208x144 pixel canvas buffer (0 extra RAM!)
-    codex_canvas_buf = pet_canvas_buf;
-
-    if (codex_canvas_buf) {
-        codex_canvas = lv_canvas_create(codex_chassis);
-        lv_canvas_set_buffer(codex_canvas, codex_canvas_buf, PET_CANVAS_W, PET_CANVAS_H, LV_IMG_CF_TRUE_COLOR);
-        lv_obj_align(codex_canvas, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_clear_flag(codex_canvas, LV_OBJ_FLAG_CLICKABLE);
-    }
-
-    codexNextActionMs = millis() + 4000;
+    renderPetPixelFace(now);
 }
 
 void CompanionUI::init() {
@@ -2765,20 +2345,14 @@ void CompanionUI::init() {
 
     // Tab 0: Airplane Radar (left of watch)
     // Tab 1: Watch Face (center)
-    // Tab 2: Desk Pet (right of watch)
-    // Tab 3: Clawd - Claude Code Mascot
-    // Tab 4: Codex - OpenAI Codex Cyber-Terminal Bot
+    // Tab 2: Desk Pet (Little Buddy)
     lv_obj_t *tab_radar = lv_tabview_add_tab(tabview, "Radar");
     lv_obj_t *tab_watch = lv_tabview_add_tab(tabview, "Watch");
     lv_obj_t *tab_pet   = lv_tabview_add_tab(tabview, "DeskPet");
-    lv_obj_t *tab_clawd = lv_tabview_add_tab(tabview, "Clawd");
-    lv_obj_t *tab_codex = lv_tabview_add_tab(tabview, "Codex");
 
     buildRadarTab(tab_radar);
     buildWatchTab(tab_watch);
     buildDeskPetTab(tab_pet);
-    buildClawdTab(tab_clawd);
-    buildCodexTab(tab_codex);
 
     updateRadar(NetworkManager::getRadarFlights(), NetworkManager::getRadarFlightCount());
 
@@ -2879,23 +2453,48 @@ void CompanionUI::init() {
 
     msg_popup_title = lv_label_create(msg_popup_card);
     lv_label_set_text(msg_popup_title, "IPHONE");
-    lv_obj_set_style_text_font(msg_popup_title, &lv_font_montserrat_12, 0);
+    lv_obj_set_width(msg_popup_title, 194);
+    lv_label_set_long_mode(msg_popup_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_font(msg_popup_title, &lv_font_hebrew_14, 0);
+    lv_obj_set_style_base_dir(msg_popup_title, LV_BASE_DIR_AUTO, 0);
     lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x38BDF8), 0);
-    lv_obj_align(msg_popup_title, LV_ALIGN_TOP_LEFT, 2, 0);
+    lv_obj_align(msg_popup_title, LV_ALIGN_TOP_MID, 0, 0);
 
     msg_popup_body = lv_label_create(msg_popup_card);
     lv_label_set_text(msg_popup_body, "");
     lv_label_set_long_mode(msg_popup_body, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(msg_popup_body, 194);
-    lv_obj_set_style_text_font(msg_popup_body, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(msg_popup_body, &lv_font_hebrew_14, 0);
+    lv_obj_set_style_base_dir(msg_popup_body, LV_BASE_DIR_AUTO, 0);
     lv_obj_set_style_text_color(msg_popup_body, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_align(msg_popup_body, LV_ALIGN_BOTTOM_LEFT, 2, -2);
+    lv_obj_align(msg_popup_body, LV_ALIGN_BOTTOM_MID, 0, -2);
 
     // ==========================================
-    // MUSIC NOW-PLAYING PILL (bottom overlay while iPhone music plays)
+    // POMODORO FOCUS TIMER PILL (top overlay when Focus timer is active)
+    // ==========================================
+    pomo_pill_card = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(pomo_pill_card, 176, 30);
+    lv_obj_align(pomo_pill_card, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_set_style_bg_color(pomo_pill_card, lv_color_hex(0x091620), 0);
+    lv_obj_set_style_bg_opa(pomo_pill_card, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(pomo_pill_card, lv_color_hex(0xFACC15), 0);
+    lv_obj_set_style_border_width(pomo_pill_card, 2, 0);
+    lv_obj_set_style_radius(pomo_pill_card, 14, 0);
+    lv_obj_set_style_pad_all(pomo_pill_card, 0, 0);
+    lv_obj_clear_flag(pomo_pill_card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(pomo_pill_card, LV_OBJ_FLAG_HIDDEN);
+
+    pomo_pill_lbl = lv_label_create(pomo_pill_card);
+    lv_label_set_text(pomo_pill_lbl, "FOCUS 25:00");
+    lv_obj_set_style_text_font(pomo_pill_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(pomo_pill_lbl, lv_color_hex(0xFACC15), 0);
+    lv_obj_align(pomo_pill_lbl, LV_ALIGN_CENTER, 0, 0);
+
+    // ==========================================
+    // MUSIC / DRIVING HUD PILL (bottom overlay)
     // ==========================================
     music_pill_card = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(music_pill_card, 212, 30);
+    lv_obj_set_size(music_pill_card, 212, 32);
     lv_obj_align(music_pill_card, LV_ALIGN_BOTTOM_MID, 0, -10);
     lv_obj_set_style_bg_color(music_pill_card, lv_color_hex(0x0A1322), 0);
     lv_obj_set_style_bg_opa(music_pill_card, LV_OPA_90, 0);
@@ -2908,20 +2507,25 @@ void CompanionUI::init() {
     lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
 
     music_pill_lbl = lv_label_create(music_pill_card);
-    lv_label_set_text(music_pill_lbl, LV_SYMBOL_AUDIO " MUSIC PLAYING");
+    lv_label_set_text(music_pill_lbl, "MUSIC PLAYING");
     lv_label_set_long_mode(music_pill_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_width(music_pill_lbl, 190);
-    lv_obj_set_style_text_font(music_pill_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(music_pill_lbl, &lv_font_hebrew_14, 0);
+    lv_obj_set_style_base_dir(music_pill_lbl, LV_BASE_DIR_AUTO, 0);
     lv_obj_set_style_text_color(music_pill_lbl, lv_color_hex(0xE9D5FF), 0);
     lv_obj_align(music_pill_lbl, LV_ALIGN_CENTER, 0, 0);
 }
 
 static void savePreAlertStateIfNeeded() {
     if (!hasSavedAlertState && !isCallRinging) {
-        if (currentExpression != PET_MAIL_ALERT && currentExpression != PET_CALL_RINGING) {
-            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : currentExpression;
+        bool isAlertExpr = (currentExpression == PET_MAIL_ALERT ||
+                            currentExpression == PET_CALL_RINGING ||
+                            currentExpression == PET_CALENDAR_ALERT ||
+                            currentExpression == PET_WATER_REMINDER);
+        if (!isAlertExpr) {
+            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : (pomoActive ? PET_FOCUSED : (driveActive ? PET_DRIVING : currentExpression));
         } else {
-            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : PET_NORMAL;
+            prevExprBeforeAlert = isMusicDancing ? PET_DANCING : (pomoActive ? PET_FOCUSED : (driveActive ? PET_DRIVING : PET_NORMAL));
         }
         prevTabBeforeAlert = CompanionUI::getCurrentTab();
         hasSavedAlertState = true;
@@ -2929,15 +2533,16 @@ static void savePreAlertStateIfNeeded() {
 }
 
 static void restorePostAlertState() {
-    PetExpression target = isMusicDancing ? PET_DANCING : prevExprBeforeAlert;
-    if (target == PET_MAIL_ALERT || target == PET_CALL_RINGING) {
+    PetExpression target = isMusicDancing ? PET_DANCING : (pomoActive ? PET_FOCUSED : (driveActive ? PET_DRIVING : prevExprBeforeAlert));
+    if (target == PET_MAIL_ALERT || target == PET_CALL_RINGING ||
+        target == PET_CALENDAR_ALERT || target == PET_WATER_REMINDER) {
         target = PET_NORMAL;
     }
     uint16_t restoreTab = prevTabBeforeAlert;
     hasSavedAlertState = false;
     alertRestoreAtMs = 0;
     CompanionUI::setPetExpression(target);
-    if (restoreTab != 2 && !isMusicDancing) {
+    if (restoreTab != 2 && !isMusicDancing && !pomoActive && !driveActive) {
         CompanionUI::setTab(restoreTab);
     }
 }
@@ -3038,6 +2643,29 @@ void CompanionUI::showAppleNotification(const char* appTag, const char* title, c
         return;
     }
 
+    // 3.5 Calendar / Meeting Reminder (ANCS Category 5) -> Calendar pixel face for 15 seconds!
+    if (strcmp(appTag, "CALENDAR") == 0) {
+        if (isCallRinging) return;
+        savePreAlertStateIfNeeded();
+        msgPopupPersistent = false;
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x38BDF8), 0);
+        if (msg_popup_title) {
+            lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x7DD3FC), 0);
+            lv_label_set_text(msg_popup_title, (title && title[0]) ? title : "פגישה ביומן");
+        }
+        if (msg_popup_body) {
+            lv_label_set_text(msg_popup_body, (body && body[0]) ? body : "פגישה מתחילה בקרוב!");
+        }
+        msgPopupUntil = now + 15000;
+        alertRestoreAtMs = now + 15000;
+        lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+        lastInteractionTime = now;
+        if (getCurrentTab() != 2) setTab(2);
+        setPetExpression(PET_CALENDAR_ALERT);
+        return;
+    }
+
     // 4. Message / WhatsApp / SMS / Telegram / Instagram -> Envelope face for EXACT 10 seconds!
     if (isCallRinging) return; // Active call has priority
     savePreAlertStateIfNeeded();
@@ -3082,6 +2710,120 @@ void CompanionUI::showAppleNotification(const char* appTag, const char* title, c
     setPetExpression(PET_MAIL_ALERT);
 }
 
+void CompanionUI::showPhoneLowBattery(int phoneBatPct) {
+    if (!msg_popup_card || isCallRinging) return;
+    savePreAlertStateIfNeeded();
+    msgPopupPersistent = false;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0xEF4444), 0);
+    if (msg_popup_title) {
+        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0xFCA5A5), 0);
+        lv_label_set_text(msg_popup_title, "סוללה נמוכה באייפון!");
+    }
+    if (msg_popup_body) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "נשארו %d%% - כדאי להטעין", phoneBatPct);
+        lv_label_set_text(msg_popup_body, buf);
+    }
+    uint32_t now = millis();
+    msgPopupUntil = now + 8000;
+    alertRestoreAtMs = now + 8000;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+    if (getCurrentTab() != 2) setTab(2);
+    setPetExpression(PET_SAD);
+}
+
+void CompanionUI::triggerWaterReminder() {
+    if (!msg_popup_card || isCallRinging || pomoActive || driveActive) return;
+    savePreAlertStateIfNeeded();
+    msgPopupPersistent = false;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_color(msg_popup_card, lv_color_hex(0x38BDF8), 0);
+    if (msg_popup_title) {
+        lv_obj_set_style_text_color(msg_popup_title, lv_color_hex(0x4AF6E4), 0);
+        lv_label_set_text(msg_popup_title, "תזכורת בריאות");
+    }
+    if (msg_popup_body) {
+        lv_label_set_text(msg_popup_body, "זמן לשתות כוס מים!");
+    }
+    uint32_t now = millis();
+    msgPopupUntil = now + 12000;
+    alertRestoreAtMs = now + 12000;
+    lv_obj_clear_flag(msg_popup_card, LV_OBJ_FLAG_HIDDEN);
+    lastInteractionTime = now;
+    if (getCurrentTab() != 2) setTab(2);
+    setPetExpression(PET_WATER_REMINDER);
+}
+
+void CompanionUI::startPomodoro(int minutes) {
+    uint32_t now = millis();
+    if (minutes <= 0) {
+        pomoActive = false;
+        pomoEndMs = 0;
+        if (pomo_pill_card) lv_obj_add_flag(pomo_pill_card, LV_OBJ_FLAG_HIDDEN);
+        if (currentExpression == PET_FOCUSED) {
+            setPetExpression(isMusicDancing ? PET_DANCING : (driveActive ? PET_DRIVING : PET_NORMAL));
+        }
+        return;
+    }
+
+    pomoActive = true;
+    pomoEndMs = now + (uint32_t)minutes * 60000UL;
+    if (pomo_pill_card && pomo_pill_lbl) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "FOCUS %02d:00", minutes);
+        lv_label_set_text(pomo_pill_lbl, buf);
+        lv_obj_clear_flag(pomo_pill_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    lastInteractionTime = now;
+    if (getCurrentTab() != 2) setTab(2);
+    if (!isCallRinging && currentExpression != PET_MAIL_ALERT) {
+        setPetExpression(PET_FOCUSED);
+    }
+}
+
+int CompanionUI::getPomodoroRemainingSec() {
+    if (!pomoActive) return 0;
+    int32_t rem = (int32_t)(pomoEndMs - millis());
+    return rem > 0 ? (rem / 1000) : 0;
+}
+
+void CompanionUI::setDrivingMode(bool manualOverride, float speedKmh) {
+    driveManualOverride = manualOverride;
+    driveSpeedKmh = speedKmh;
+    bool shouldDrive = manualOverride || (speedKmh >= 25.0f);
+    bool wasDriving = driveActive;
+    driveActive = shouldDrive;
+
+    if (driveActive) {
+        if (music_pill_card && music_pill_lbl) {
+            refreshMusicPillLabel();
+            lv_obj_clear_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (!wasDriving && !isCallRinging && !isMusicDancing && !pomoActive && currentExpression != PET_MAIL_ALERT) {
+            if (getCurrentTab() == 1) setTab(2);
+            setPetExpression(PET_DRIVING);
+        }
+    } else if (wasDriving) {
+        if (!isMusicDancing && music_pill_card) {
+            lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (currentExpression == PET_DRIVING) {
+            setPetExpression(isMusicDancing ? PET_DANCING : (pomoActive ? PET_FOCUSED : PET_NORMAL));
+        }
+    }
+}
+
+bool CompanionUI::isDrivingMode() {
+    return driveActive;
+}
+
+void CompanionUI::onPhoneDisconnected() {
+    if (!isCallRinging && currentExpression != PET_SLEEPING && currentExpression != PET_SLEEPY) {
+        setPetExpression(PET_SAD);
+    }
+}
+
 void CompanionUI::setMusicState(bool playing, const char* track, const char* artist) {
     bool wasPlaying = isMusicDancing;
     isMusicDancing = playing;
@@ -3102,10 +2844,8 @@ void CompanionUI::setMusicState(bool playing, const char* track, const char* art
             refreshMusicPillLabel();
             lv_obj_clear_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
         }
-        clawdDanceUntil = now + 2000;
-        codexSuccessUntil = now + 2000;
-        if (!isCallRinging && currentExpression != PET_MAIL_ALERT) {
-            if (getCurrentTab() == 1) setTab(2); // Switch from Watch to DeskPet to show the dance!
+        if (!isCallRinging && currentExpression != PET_MAIL_ALERT && currentExpression != PET_CALENDAR_ALERT) {
+            if (getCurrentTab() == 1) setTab(2);
             setPetExpression(PET_DANCING);
         }
     } else {
@@ -3115,10 +2855,14 @@ void CompanionUI::setMusicState(bool playing, const char* track, const char* art
         currentMusicArtist[0] = '\0';
         nextDanceSwitchMs = 0;
         if (music_pill_card) {
-            lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+            if (driveActive) {
+                refreshMusicPillLabel();
+            } else {
+                lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
+            }
         }
         if (currentExpression == PET_DANCING) {
-            setPetExpression(PET_HAPPY);
+            setPetExpression(pomoActive ? PET_FOCUSED : (driveActive ? PET_DRIVING : PET_HAPPY));
         }
     }
 }
@@ -3256,10 +3000,14 @@ const char* CompanionUI::getExpressionName(PetExpression expr) {
         case PET_SLEEPING:      return "sleeping";
         case PET_DIZZY:         return "dizzy";
         case PET_WAKING_GENTLE: return "waking";
-        case PET_DANCING:       return "dancing";
-        case PET_MAIL_ALERT:    return "mail";
-        case PET_CALL_RINGING:  return "call";
-        default:                return "normal";
+        case PET_DANCING:        return "dancing";
+        case PET_MAIL_ALERT:     return "mail";
+        case PET_CALL_RINGING:   return "call";
+        case PET_CALENDAR_ALERT: return "calendar";
+        case PET_FOCUSED:        return "focused";
+        case PET_DRIVING:        return "driving";
+        case PET_WATER_REMINDER: return "water";
+        default:                 return "normal";
     }
 }
 
@@ -3280,6 +3028,10 @@ PetExpression CompanionUI::parseExpressionName(const char* name) {
     if (strcasecmp(name, "dancing") == 0)   return PET_DANCING;
     if (strcasecmp(name, "mail") == 0)      return PET_MAIL_ALERT;
     if (strcasecmp(name, "call") == 0)      return PET_CALL_RINGING;
+    if (strcasecmp(name, "calendar") == 0)  return PET_CALENDAR_ALERT;
+    if (strcasecmp(name, "focused") == 0)   return PET_FOCUSED;
+    if (strcasecmp(name, "driving") == 0)   return PET_DRIVING;
+    if (strcasecmp(name, "water") == 0)     return PET_WATER_REMINDER;
     return PET_NORMAL;
 }
 
@@ -3310,15 +3062,15 @@ void CompanionUI::triggerRemoteAction(const char* action) {
         setPetExpression(PET_SLEEPING);
     } else if (strcasecmp(action, "dance") == 0) {
         petMood = constrain(petMood + 15, 0, 100);
-        clawdDanceUntil = now + 3200;
-        codexSuccessUntil = now + 3200;
         setPetExpression(PET_DANCING);
+    } else if (strcasecmp(action, "water") == 0) {
+        triggerWaterReminder();
     }
 }
 
 void CompanionUI::setTab(uint16_t idx) {
     if (!tabview) return;
-    const uint16_t TAB_COUNT = 5;
+    const uint16_t TAB_COUNT = 3;
     if (idx >= TAB_COUNT) idx = idx % TAB_COUNT;
     lv_tabview_set_act(tabview, idx, LV_ANIM_ON);
 }
@@ -3331,7 +3083,7 @@ uint16_t CompanionUI::getCurrentTab() {
 void CompanionUI::nextTab() {
     dismissPersistentBannerIfAny();
     if (!tabview) return;
-    const uint16_t TAB_COUNT = 5;
+    const uint16_t TAB_COUNT = 3;
     uint16_t cur = lv_tabview_get_tab_act(tabview);
     uint16_t nxt = (cur + 1) % TAB_COUNT;
     lv_tabview_set_act(tabview, nxt, LV_ANIM_ON);
@@ -3341,7 +3093,7 @@ void CompanionUI::nextTab() {
 void CompanionUI::prevTab() {
     dismissPersistentBannerIfAny();
     if (!tabview) return;
-    const uint16_t TAB_COUNT = 5;
+    const uint16_t TAB_COUNT = 3;
     uint16_t cur = lv_tabview_get_tab_act(tabview);
     uint16_t prv = (cur + TAB_COUNT - 1) % TAB_COUNT;
     lv_tabview_set_act(tabview, prv, LV_ANIM_ON);
@@ -3882,6 +3634,10 @@ void CompanionUI::updateSensors(float ax, float ay, float az) {
         }
     }
 
+    // Capture smooth lateral & braking G-force for Car Driving Mode!
+    driveAccelY = driveAccelY * 0.72f + ay * 0.28f;
+    driveAccelZ = driveAccelZ * 0.72f + az * 0.28f;
+
     // Desk Pet Shake Detection (distinguishes awake shake vs startled sleep wake-up!)
     if (mag > 2.15f || jerk > 1.35f) {
         if (!isShaken || (now - lastShakeTime > 1200)) {
@@ -3921,11 +3677,38 @@ void CompanionUI::tick() {
         }
     }
     if (alertRestoreAtMs > 0 && (int32_t)(now - alertRestoreAtMs) >= 0) {
-        if (currentExpression == PET_MAIL_ALERT) {
+        if (currentExpression == PET_MAIL_ALERT || currentExpression == PET_CALENDAR_ALERT ||
+            currentExpression == PET_WATER_REMINDER || currentExpression == PET_SAD) {
             restorePostAlertState();
         } else {
             alertRestoreAtMs = 0;
             hasSavedAlertState = false;
+        }
+    }
+
+    // 0.2 Pomodoro Focus Timer Live Countdown & Completion Celebration
+    if (pomoActive) {
+        int32_t remMs = (int32_t)(pomoEndMs - now);
+        if (remMs <= 0) {
+            pomoActive = false;
+            pomoEndMs = 0;
+            if (pomo_pill_card) lv_obj_add_flag(pomo_pill_card, LV_OBJ_FLAG_HIDDEN);
+            BLEManager::sendEvent("pomo_done", petMood, "love", 1);
+            showMessagePopup("כל הכבוד!", "סשן הריכוז הסתיים!");
+            setPetExpression(PET_LOVE);
+        } else {
+            static uint32_t lastPomoDraw = 0;
+            if (now - lastPomoDraw >= 500 && pomo_pill_lbl) {
+                lastPomoDraw = now;
+                int totalSec = remMs / 1000;
+                char buf[24];
+                snprintf(buf, sizeof(buf), "FOCUS %02d:%02d", totalSec / 60, totalSec % 60);
+                lv_label_set_text(pomo_pill_lbl, buf);
+            }
+            lastInteractionTime = now;
+            if (!isCallRinging && !isMusicDancing && currentExpression == PET_NORMAL) {
+                setPetExpression(PET_FOCUSED);
+            }
         }
     }
 
@@ -4009,11 +3792,15 @@ void CompanionUI::tick() {
         // Keep grooving smoothly while iPhone music is playing!
         if (isMusicDancing) {
             lastInteractionTime = now;
-            clawdDanceUntil = now + 600;
-            codexSuccessUntil = now + 600;
             if (currentExpression == PET_NORMAL || currentExpression == PET_BORED ||
                 currentExpression == PET_SLEEPY || currentExpression == PET_SLEEPING) {
                 setPetExpression(PET_DANCING);
+            }
+        } else if (driveActive) {
+            lastInteractionTime = now;
+            if (currentExpression == PET_NORMAL || currentExpression == PET_BORED ||
+                currentExpression == PET_SLEEPY || currentExpression == PET_SLEEPING) {
+                setPetExpression(PET_DRIVING);
             }
         }
 
@@ -4148,47 +3935,10 @@ void CompanionUI::tick() {
         petSmoothX += (targetX - petSmoothX) * lerpRate;
         petSmoothY += (targetY - petSmoothY) * lerpRate;
 
-        // Clawd autonomous desk behaviors (wandering walk, Claude ✳ thinking sparkle, celebration dance)
-        if (currentExpression == PET_NORMAL && now >= clawdNextActionMs) {
-            int act = random(0, 100);
-            if (act < 40) {
-                // Wander to a new spot on the desk!
-                clawdWalkTargetX = (float)random(-4, 5);
-            } else if (act < 75) {
-                // Spontaneous Claude Thinking sparkle (✳)!
-                clawdThinkingUntil = now + 3200;
-            } else {
-                // Brief happy celebration dance!
-                clawdDanceUntil = now + 2200;
-            }
-            clawdNextActionMs = now + 4500 + random(0, 4500);
-        }
-        if (currentExpression == PET_NORMAL) {
-            clawdWalkX += (clawdWalkTargetX - clawdWalkX) * 0.12f;
-        } else {
-            clawdWalkTargetX = 0.0f;
-            clawdWalkX += (0.0f - clawdWalkX) * 0.18f;
-        }
-
-        // Codex autonomous cyber-terminal behaviors (>_ live coding stream & green build success!)
-        if (currentExpression == PET_NORMAL && now >= codexNextActionMs) {
-            int act = random(0, 100);
-            if (act < 60) {
-                codexCodingUntil = now + 3200;
-            } else {
-                codexSuccessUntil = now + 2200;
-            }
-            codexNextActionMs = now + 5000 + random(0, 4500);
-        }
-
-        // Render active character canvas (Tab 2 = SmallFrand, Tab 3 = Clawd, Tab 4 = Codex)
+        // Render SmallFrand DeskPet pixel canvas (Tab 2)
         uint16_t actTab = tabview ? lv_tabview_get_tab_act(tabview) : 2;
         if (actTab == 2) {
             renderPetPixelFace(now);
-        } else if (actTab == 3) {
-            renderClawdPixelCharacter(now);
-        } else if (actTab == 4) {
-            renderCodexPixelCharacter(now);
         }
     }
 

@@ -14,7 +14,9 @@ enum BLECommandType : uint8_t {
     BLE_CMD_STATUS_REQ,
     BLE_CMD_MUSIC_STATE,
     BLE_CMD_APPLE_NOTIF,
-    BLE_CMD_REACTION_CFG
+    BLE_CMD_REACTION_CFG,
+    BLE_CMD_POMODORO,
+    BLE_CMD_DRIVE_MODE
 };
 
 struct BLECommand {
@@ -22,9 +24,10 @@ struct BLECommand {
     int intVal = 0;
     int intVal2 = 0;
     int intVal3 = 0;
-    char arg1[36] = "";
-    char arg2[48] = "";
-    char arg3[76] = "";
+    int intVal4 = -1;
+    char arg1[48] = "";
+    char arg2[64] = "";
+    char arg3[96] = "";
 };
 
 struct PhoneTelemetry {
@@ -53,7 +56,8 @@ public:
     static void sendEvent(const char* name, int mood, const char* expr, int extra = 0);
     static void sendState(int bat, bool chg, int mood, const char* expr, int tab, uint8_t bright,
                           bool wifi, const char* ssid, bool musicPlaying,
-                          bool reactMusic, bool reactNotif, bool reactCall);
+                          bool reactMusic, bool reactNotif, bool reactCall,
+                          bool reactHealth, int pomoRemainSec, bool driveActive);
     static void enqueueMessage(const char* title, const char* body);
     static void enqueueMusicState(bool playing, const char* track, const char* artist, const char* rawQuery = nullptr);
     static void enqueueAppleNotif(uint8_t categoryId, const char* appTag, const char* title, const char* body);

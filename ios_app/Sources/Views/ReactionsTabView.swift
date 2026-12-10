@@ -57,7 +57,7 @@ struct ReactionsTabView: View {
 
                 Toggle(isOn: Binding(
                     get: { ble.state.reactToMusic },
-                    set: { ble.sendReactionConfig(music: $0, notif: ble.state.reactToNotif, call: ble.state.reactToCall) }
+                    set: { ble.sendReactionConfig(music: $0, notif: ble.state.reactToNotif, call: ble.state.reactToCall, health: ble.state.reactToHealth) }
                 )) {
                     Label("ריקוד אוטומטי כשמנגנים מוזיקה", systemImage: "music.note")
                         .foregroundColor(.white)
@@ -68,9 +68,9 @@ struct ReactionsTabView: View {
 
                 Toggle(isOn: Binding(
                     get: { ble.state.reactToNotif },
-                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: $0, call: ble.state.reactToCall) }
+                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: $0, call: ble.state.reactToCall, health: ble.state.reactToHealth) }
                 )) {
-                    Label("תגובה להודעות WhatsApp / SMS", systemImage: "message.fill")
+                    Label("הודעות WhatsApp / SMS / יומן", systemImage: "message.fill")
                         .foregroundColor(.white)
                 }
                 .tint(Color(hex: 0x25D366))
@@ -79,12 +79,23 @@ struct ReactionsTabView: View {
 
                 Toggle(isOn: Binding(
                     get: { ble.state.reactToCall },
-                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: ble.state.reactToNotif, call: $0) }
+                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: ble.state.reactToNotif, call: $0, health: ble.state.reactToHealth) }
                 )) {
-                    Label("התראה בשיחות נכנסות", systemImage: "phone.fill")
+                    Label("התראה בשיחות נכנסות ושלא נענו", systemImage: "phone.fill")
                         .foregroundColor(.white)
                 }
                 .tint(Color(hex: 0x10B981))
+
+                Divider().background(Color.hudCardBorder)
+
+                Toggle(isOn: Binding(
+                    get: { ble.state.reactToHealth },
+                    set: { ble.sendReactionConfig(music: ble.state.reactToMusic, notif: ble.state.reactToNotif, call: ble.state.reactToCall, health: $0) }
+                )) {
+                    Label("תזכורת שתיית מים (כל שעה ביום)", systemImage: "drop.fill")
+                        .foregroundColor(.white)
+                }
+                .tint(Color(hex: 0x38BDF8))
 
                 Divider().background(Color.hudCardBorder)
 
@@ -92,7 +103,7 @@ struct ReactionsTabView: View {
                     Button {
                         ble.sendTestReaction(ble.state.musicPlaying ? "music_off" : "music_on")
                     } label: {
-                        Text(ble.state.musicPlaying ? "⏹ עצור ריקוד" : "🎵 בדוק ריקוד")
+                        Text(ble.state.musicPlaying ? "⏹ עצור" : "🎵 ריקוד")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
@@ -106,7 +117,7 @@ struct ReactionsTabView: View {
                     Button {
                         ble.sendTestReaction("whatsapp")
                     } label: {
-                        Text("💬 בדוק WhatsApp")
+                        Text("💬 WhatsApp")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
@@ -118,15 +129,29 @@ struct ReactionsTabView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        ble.sendTestReaction("call")
+                        ble.sendTestReaction("calendar")
                     } label: {
-                        Text("📞 בדוק שיחה")
+                        Text("📅 יומן")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(Color(hex: 0x10B981).opacity(0.24))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0x10B981), lineWidth: 1))
+                            .background(Color(hex: 0x38BDF8).opacity(0.24))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0x38BDF8), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        ble.sendTestReaction("water")
+                    } label: {
+                        Text("💧 מים")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color(hex: 0x06B6D4).opacity(0.24))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(hex: 0x06B6D4), lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
@@ -245,6 +270,8 @@ struct ReactionsTabView: View {
                 Toggle("חיבור / ניתוק טעינה", isOn: $reactions.settings.reactToCharging).tint(.hudCyan)
                 Divider().background(Color.hudCardBorder)
                 Toggle("התראת סוללה נמוכה", isOn: $reactions.settings.reactToLowBattery).tint(.hudCyan)
+                Divider().background(Color.hudCardBorder)
+                Toggle("התראת \"אל תשכח אותי!\" בניתוק", isOn: $reactions.settings.dontForgetMeEnabled).tint(.hudAmber)
             }
             .foregroundColor(.white)
             .font(.subheadline)
