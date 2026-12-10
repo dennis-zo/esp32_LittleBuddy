@@ -273,19 +273,18 @@ static const int PET_CANVAS_H = PET_GRID_H * PET_CELL; // 144 px
 // ==========================================
 static lv_obj_t *pet_chassis;
 static lv_obj_t *pet_canvas = nullptr;
-// Statically allocated shared 208x144 RGB565 buffer (~60KB) so WiFi/BLE heap fragmentation can NEVER make characters blank!
-static lv_color_t pet_canvas_buf_storage[PET_CANVAS_W * PET_CANVAS_H];
-static lv_color_t *pet_canvas_buf = pet_canvas_buf_storage;
+// Allocate shared 208x144 RGB565 buffer (~60KB) in 8MB PSRAM so internal SRAM stays free for HTTPS TLS (iTunes/OpenSky)!
+static lv_color_t *pet_canvas_buf = nullptr;
 
 // CLAWD (Claude Code Mascot) Tab Widgets (Tab 3, right of DeskPet)
 static lv_obj_t *clawd_chassis = nullptr;
 static lv_obj_t *clawd_canvas = nullptr;
-static lv_color_t *clawd_canvas_buf = pet_canvas_buf_storage;
+static lv_color_t *clawd_canvas_buf = nullptr;
 
 // CODEX (OpenAI Codex Cyber-Terminal Bot) Tab Widgets (Tab 4, right of Clawd)
 static lv_obj_t *codex_chassis = nullptr;
 static lv_obj_t *codex_canvas = nullptr;
-static lv_color_t *codex_canvas_buf = pet_canvas_buf_storage;
+static lv_color_t *codex_canvas_buf = nullptr;
 static uint32_t codexNextActionMs   = 0;
 static uint32_t codexCodingUntil    = 0;
 static uint32_t codexSuccessUntil   = 0;
@@ -2139,8 +2138,13 @@ void CompanionUI::buildDeskPetTab(lv_obj_t *parent) {
     lv_obj_add_event_cb(pet_chassis, pet_touch_cb, LV_EVENT_PRESS_LOST, NULL);
 
     // Use statically allocated shared 208x144 pixel canvas buffer (never fails on heap fragmentation)
-    pet_canvas_buf = pet_canvas_buf_storage;
-
+    if (!pet_canvas_buf) {
+        size_t bytes = PET_CANVAS_W * PET_CANVAS_H * sizeof(lv_color_t);
+        pet_canvas_buf = (lv_color_t *)ps_malloc(bytes);
+        if (!pet_canvas_buf) {
+            pet_canvas_buf = (lv_color_t *)malloc(bytes);
+        }
+    }
     if (pet_canvas_buf) {
         pet_canvas = lv_canvas_create(pet_chassis);
         lv_canvas_set_buffer(pet_canvas, pet_canvas_buf, PET_CANVAS_W, PET_CANVAS_H, LV_IMG_CF_TRUE_COLOR);
