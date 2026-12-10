@@ -187,37 +187,36 @@ static int pickRandomDanceMode(MusicGenre genre, int prevMode) {
 
     switch (genre) {
         case GENRE_ROCK:
-            if (r < 65) chosen = 2;       // Rock & Roll Horns!
-            else if (r < 90) chosen = 1;  // Singing with Mic
-            else chosen = 4;              // Star Energy
+            // Pure Rock vibe: Rock Horns (75%) + Rock Singing Mic (25%) — never DJ/Disco!
+            chosen = (r < 75) ? 2 : 1;
             break;
 
         case GENRE_DANCE:
-            if (r < 65) chosen = 3;       // DJ Headphones + EQ Visor!
-            else if (r < 90) chosen = 4;  // Disco Star Party
-            else chosen = 0;              // Groove Notes
+            // Pure Dance/EDM vibe: DJ Headphones+EQ (70%) + Disco Star (30%) — never Rock Horns!
+            chosen = (r < 70) ? 3 : 4;
             break;
 
         case GENRE_HIPHOP:
-            if (r < 45) chosen = 3;       // DJ Visor
-            else if (r < 80) chosen = 1;  // Mic Rap/Vocals
-            else chosen = 2;              // Hype Horns
+            // Hip-Hop vibe: DJ Visor (55%) + Mic Vocals (45%)
+            chosen = (r < 55) ? 3 : 1;
             break;
 
         case GENRE_POP: {
-            static const int popPool[4] = { 0, 1, 3, 4 };
-            chosen = popPool[esp_random() % 4];
-            if (chosen == prevMode) chosen = popPool[(esp_random() % 3 + 1) % 4];
+            // Pop vibe: Karaoke Mic, Disco Star, Classic Groove (no heavy Rock Horns)
+            static const int popPool[3] = { 0, 1, 4 };
+            chosen = popPool[esp_random() % 3];
+            if (chosen == prevMode) chosen = popPool[(esp_random() % 2 + 1) % 3];
             break;
         }
 
         case GENRE_CHILL:
+            // Chill vibe: Classic Groove & Soft Singing
             chosen = (prevMode == 0) ? 1 : 0;
             break;
 
         case GENRE_UNKNOWN:
         default: {
-            // Uniform random across all 5 dance modes, never repeating the same one twice in a row
+            // Unknown/offline: full random across all 5 dance modes, never repeating twice in a row
             chosen = (int)(esp_random() % 5);
             if (chosen == prevMode) chosen = (chosen + 1 + (int)(esp_random() % 4)) % 5;
             break;

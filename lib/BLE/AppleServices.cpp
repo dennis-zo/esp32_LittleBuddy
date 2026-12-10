@@ -515,6 +515,8 @@ static void handleAmsEntityUpdate(const uint8_t* data, size_t len) {
         } else if (s_music.rawArtist[0]) {
             strncpy(rawQuery, s_music.rawArtist, sizeof(rawQuery) - 1);
         }
+        Serial.printf("[AMS-META] Playing=%d Artist='%s' Track='%s' Query='%s'\n",
+                      s_music.playing ? 1 : 0, s_music.artist, s_music.track, rawQuery);
         BLEManager::enqueueMusicState(s_music.playing, s_music.track, s_music.artist, rawQuery);
     }
 }

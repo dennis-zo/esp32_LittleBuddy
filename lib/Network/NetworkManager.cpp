@@ -1,4 +1,5 @@
 #include "NetworkManager.h"
+#include <WiFiClientSecure.h>
 #include <time.h>
 #include <ArduinoJson.h>
 
@@ -145,16 +146,63 @@ static String urlEncodeUtf8(const char* str) {
     return out;
 }
 
+static MusicGenre guessGenreOffline(const char* query, char* labelOut, size_t labelSize) {
+    if (!query || !query[0]) return GENRE_UNKNOWN;
+    String s(query);
+    s.toLowerCase();
+
+    if (s.indexOf("rock") >= 0 || s.indexOf("metal") >= 0 || s.indexOf("punk") >= 0 ||
+        s.indexOf("metallica") >= 0 || s.indexOf("nirvana") >= 0 || s.indexOf("ac/dc") >= 0 ||
+        s.indexOf("acdc") >= 0 || s.indexOf("queen") >= 0 || s.indexOf("linkin park") >= 0 ||
+        s.indexOf("guns n") >= 0 || s.indexOf("iron maiden") >= 0 || s.indexOf("bon jovi") >= 0 ||
+        s.indexOf("pink floyd") >= 0 || s.indexOf("led zeppelin") >= 0 || s.indexOf("red hot") >= 0 ||
+        s.indexOf("foo fighters") >= 0 || s.indexOf("green day") >= 0 || s.indexOf("rammstein") >= 0 ||
+        strstr(query, "היהודים") != nullptr || strstr(query, "משינה") != nullptr) {
+        strncpy(labelOut, "ROCK", labelSize - 1);
+        return GENRE_ROCK;
+    }
+    if (s.indexOf("dance") >= 0 || s.indexOf("edm") >= 0 || s.indexOf("trance") >= 0 ||
+        s.indexOf("techno") >= 0 || s.indexOf("house") >= 0 || s.indexOf("remix") >= 0 ||
+        s.indexOf("club") >= 0 || s.indexOf("guetta") >= 0 || s.indexOf("tiesto") >= 0 ||
+        s.indexOf("avicii") >= 0 || s.indexOf("armin") >= 0 || s.indexOf("skrillex") >= 0 ||
+        s.indexOf("infected") >= 0 || s.indexOf("vini vici") >= 0 || s.indexOf("calvin harris") >= 0 ||
+        s.indexOf("martin garrix") >= 0 || s.indexOf("marshmello") >= 0 || s.indexOf("dj ") >= 0) {
+        strncpy(labelOut, "DANCE", labelSize - 1);
+        return GENRE_DANCE;
+    }
+    if (s.indexOf("eminem") >= 0 || s.indexOf("drake") >= 0 || s.indexOf("kendrick") >= 0 ||
+        s.indexOf("snoop") >= 0 || s.indexOf("tupac") >= 0 || s.indexOf("2pac") >= 0 ||
+        s.indexOf("kanye") >= 0 || s.indexOf("travis scott") >= 0 || s.indexOf("rap") >= 0) {
+        strncpy(labelOut, "HIP-HOP", labelSize - 1);
+        return GENRE_HIPHOP;
+    }
+    return GENRE_UNKNOWN;
+}
+
 static void fetchMusicGenreOnCore0(const char* query) {
-    if (!query || !query[0] || WiFi.status() != WL_CONNECTED) return;
+    if (!query || !query[0]) return;
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.printf("[MusicGenre] WiFi offline, keeping offline guess for '%s'\n", query);
+        return;
+    }
 
     String encoded = urlEncodeUtf8(query);
     String url = "https://itunes.apple.com/search?term=" + encoded + "&country=IL&media=music&limit=1";
+    Serial.printf("[MusicGenre] Fetching iTunes genre for: '%s'\n", query);
+
+    WiFiClientSecure secureClient;
+    secureClient.setInsecure();
+    secureClient.setTimeout(5);
 
     HTTPClient http;
-    http.begin(url);
-    http.setTimeout(3500);
+    if (!http.begin(secureClient, url)) {
+        Serial.println("[MusicGenre] HTTP begin failed!");
+        return;
+    }
+    http.setTimeout(4500);
     int code = http.GET();
+    Serial.printf("[MusicGenre] iTunes HTTP status: %d\n", code);
+
     if (code == 200) {
         String payload = http.getString();
         JsonDocument filter;
@@ -173,8 +221,10 @@ static void fetchMusicGenreOnCore0(const char* query) {
                 genreVersionCounter++;
                 xSemaphoreGive(netDataMutex);
             }
-            Serial.printf("[MusicGenre] Query='%s' -> iTunes='%s' -> Bucket=%s\n",
-                          query, rawGenre, label[0] ? label : "RANDOM");
+            Serial.printf("[MusicGenre] Match! iTunes='%s' -> Bucket=%s\n",
+                          rawGenre, label[0] ? label : "RANDOM");
+        } else {
+            Serial.printf("[MusicGenre] No iTunes results for '%s' (err=%s)\n", query, err.c_str());
         }
     }
     http.end();
@@ -184,6 +234,15 @@ void NetworkManager::requestMusicGenreLookup(const char* rawQuery) {
     if (!rawQuery || !rawQuery[0]) return;
     if (netDataMutex && xSemaphoreTake(netDataMutex, pdMS_TO_TICKS(25)) == pdTRUE) {
         if (strcmp(rawQuery, lastQueriedSong) != 0) {
+            // Apply instant offline guess immediately while Core 0 fetches exact iTunes genre!
+            char quickLabel[20] = "";
+            MusicGenre quickG = guessGenreOffline(rawQuery, quickLabel, sizeof(quickLabel));
+            if (quickG != GENRE_UNKNOWN) {
+                detectedGenre = quickG;
+                strncpy(detectedGenreName, quickLabel, sizeof(detectedGenreName) - 1);
+                detectedGenreName[sizeof(detectedGenreName) - 1] = '\0';
+                genreVersionCounter++;
+            }
             strncpy(pendingGenreQuery, rawQuery, sizeof(pendingGenreQuery) - 1);
             pendingGenreQuery[sizeof(pendingGenreQuery) - 1] = '\0';
             genreQueryPending = true;
@@ -782,8 +841,8 @@ void NetworkManager::init(NotificationCallback cb) {
 
     configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET, NTP_SERVER);
 
-    // Launch background task pinned to Core 0 (UI runs smoothly on Core 1)
-    xTaskCreatePinnedToCore(networkWorkerTask, "NetWorker", 8192, NULL, 1, &netTaskHandle, 0);
+    // Launch background task pinned to Core 0 (UI runs smoothly on Core 1; 10KB stack for TLS iTunes lookup)
+    xTaskCreatePinnedToCore(networkWorkerTask, "NetWorker", 10240, NULL, 1, &netTaskHandle, 0);
 }
 
 void NetworkManager::taskLoop() {
