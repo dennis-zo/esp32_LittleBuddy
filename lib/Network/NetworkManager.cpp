@@ -77,6 +77,146 @@ static void saveGpsLocationIfChanged(float lat, float lon, const char* city) {
 static SemaphoreHandle_t netDataMutex = NULL;
 static TaskHandle_t netTaskHandle = NULL;
 
+// Async Music Genre Lookup (iTunes Search API on Core 0)
+static char pendingGenreQuery[96] = "";
+static char lastQueriedSong[96] = "";
+static bool genreQueryPending = false;
+static uint32_t genreQueryDueMs = 0;
+static MusicGenre detectedGenre = GENRE_UNKNOWN;
+static char detectedGenreName[20] = "";
+static uint32_t genreVersionCounter = 0;
+
+static MusicGenre classifyGenreText(const char* rawText, char* labelOut, size_t labelSize) {
+    if (!rawText || !rawText[0]) {
+        if (labelOut && labelSize) labelOut[0] = '\0';
+        return GENRE_UNKNOWN;
+    }
+    String s(rawText);
+    s.toLowerCase();
+
+    if (s.indexOf("rock") >= 0 || s.indexOf("metal") >= 0 || s.indexOf("punk") >= 0 ||
+        s.indexOf("alternative") >= 0 || s.indexOf("grunge") >= 0 || s.indexOf("indie") >= 0) {
+        strncpy(labelOut, "ROCK", labelSize - 1);
+        return GENRE_ROCK;
+    }
+    if (s.indexOf("dance") >= 0 || s.indexOf("electronic") >= 0 || s.indexOf("house") >= 0 ||
+        s.indexOf("trance") >= 0 || s.indexOf("techno") >= 0 || s.indexOf("edm") >= 0 ||
+        s.indexOf("dubstep") >= 0 || s.indexOf("club") >= 0) {
+        strncpy(labelOut, "DANCE", labelSize - 1);
+        return GENRE_DANCE;
+    }
+    if (s.indexOf("hip-hop") >= 0 || s.indexOf("hip hop") >= 0 || s.indexOf("rap") >= 0) {
+        strncpy(labelOut, "HIP-HOP", labelSize - 1);
+        return GENRE_HIPHOP;
+    }
+    if (s.indexOf("pop") >= 0 || s.indexOf("latin") >= 0 || s.indexOf("disco") >= 0 ||
+        s.indexOf("funk") >= 0 || s.indexOf("mizrahi") >= 0 || s.indexOf("israeli") >= 0 ||
+        s.indexOf("middle eastern") >= 0 || s.indexOf("world") >= 0) {
+        strncpy(labelOut, "POP", labelSize - 1);
+        return GENRE_POP;
+    }
+    if (s.indexOf("classical") >= 0 || s.indexOf("jazz") >= 0 || s.indexOf("acoustic") >= 0 ||
+        s.indexOf("ambient") >= 0 || s.indexOf("blues") >= 0 || s.indexOf("soul") >= 0 ||
+        s.indexOf("r&b") >= 0 || s.indexOf("singer") >= 0 || s.indexOf("chill") >= 0) {
+        strncpy(labelOut, "CHILL", labelSize - 1);
+        return GENRE_CHILL;
+    }
+    labelOut[0] = '\0';
+    return GENRE_UNKNOWN;
+}
+
+static String urlEncodeUtf8(const char* str) {
+    String out;
+    out.reserve(strlen(str) * 2);
+    const char* hex = "0123456789ABCDEF";
+    for (const uint8_t* p = (const uint8_t*)str; *p; p++) {
+        uint8_t c = *p;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out += (char)c;
+        } else if (c == ' ') {
+            out += '+';
+        } else {
+            out += '%';
+            out += hex[(c >> 4) & 0x0F];
+            out += hex[c & 0x0F];
+        }
+    }
+    return out;
+}
+
+static void fetchMusicGenreOnCore0(const char* query) {
+    if (!query || !query[0] || WiFi.status() != WL_CONNECTED) return;
+
+    String encoded = urlEncodeUtf8(query);
+    String url = "https://itunes.apple.com/search?term=" + encoded + "&country=IL&media=music&limit=1";
+
+    HTTPClient http;
+    http.begin(url);
+    http.setTimeout(3500);
+    int code = http.GET();
+    if (code == 200) {
+        String payload = http.getString();
+        JsonDocument filter;
+        filter["results"][0]["primaryGenreName"] = true;
+
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, payload, DeserializationOption::Filter(filter));
+        if (!err && doc["results"].is<JsonArray>() && doc["results"].size() > 0) {
+            const char* rawGenre = doc["results"][0]["primaryGenreName"] | "";
+            char label[20] = "";
+            MusicGenre g = classifyGenreText(rawGenre, label, sizeof(label));
+            if (netDataMutex && xSemaphoreTake(netDataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                detectedGenre = g;
+                strncpy(detectedGenreName, label, sizeof(detectedGenreName) - 1);
+                detectedGenreName[sizeof(detectedGenreName) - 1] = '\0';
+                genreVersionCounter++;
+                xSemaphoreGive(netDataMutex);
+            }
+            Serial.printf("[MusicGenre] Query='%s' -> iTunes='%s' -> Bucket=%s\n",
+                          query, rawGenre, label[0] ? label : "RANDOM");
+        }
+    }
+    http.end();
+}
+
+void NetworkManager::requestMusicGenreLookup(const char* rawQuery) {
+    if (!rawQuery || !rawQuery[0]) return;
+    if (netDataMutex && xSemaphoreTake(netDataMutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        if (strcmp(rawQuery, lastQueriedSong) != 0) {
+            strncpy(pendingGenreQuery, rawQuery, sizeof(pendingGenreQuery) - 1);
+            pendingGenreQuery[sizeof(pendingGenreQuery) - 1] = '\0';
+            genreQueryPending = true;
+            genreQueryDueMs = millis() + 600; // Wait 600ms so artist + track settle into 1 lookup
+        }
+        xSemaphoreGive(netDataMutex);
+    }
+}
+
+void NetworkManager::clearMusicGenre() {
+    if (netDataMutex && xSemaphoreTake(netDataMutex, pdMS_TO_TICKS(25)) == pdTRUE) {
+        genreQueryPending = false;
+        pendingGenreQuery[0] = '\0';
+        lastQueriedSong[0] = '\0';
+        detectedGenre = GENRE_UNKNOWN;
+        detectedGenreName[0] = '\0';
+        genreVersionCounter++;
+        xSemaphoreGive(netDataMutex);
+    }
+}
+
+MusicGenre NetworkManager::getDetectedGenre() {
+    return detectedGenre;
+}
+
+const char* NetworkManager::getDetectedGenreName() {
+    return detectedGenreName;
+}
+
+uint32_t NetworkManager::getGenreVersion() {
+    return genreVersionCounter;
+}
+
 static void initFallbackRadar() {
     radarFlightCount = 8;
     // Local / Approaches
@@ -672,6 +812,22 @@ void NetworkManager::taskLoop() {
             ArduinoOTA.handle();
 
             currentRSSIVal = WiFi.RSSI();
+
+            // Async Music Genre lookup via iTunes Search API (non-blocking on Core 0)
+            if (genreQueryPending && (int32_t)(now - genreQueryDueMs) >= 0) {
+                char queryCopy[96] = "";
+                if (netDataMutex && xSemaphoreTake(netDataMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+                    if (genreQueryPending) {
+                        strncpy(queryCopy, pendingGenreQuery, sizeof(queryCopy) - 1);
+                        strncpy(lastQueriedSong, pendingGenreQuery, sizeof(lastQueriedSong) - 1);
+                        genreQueryPending = false;
+                    }
+                    xSemaphoreGive(netDataMutex);
+                }
+                if (queryCopy[0] != '\0') {
+                    fetchMusicGenreOnCore0(queryCopy);
+                }
+            }
 
             // Refresh radar flights every 20 seconds
             if (now - lastRadarCheck > 20 * 1000) {

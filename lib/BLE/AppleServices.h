@@ -14,6 +14,8 @@ struct AppleMusicData {
     char player[24] = "";
     char artist[36] = "";
     char track[48] = "";
+    char rawArtist[48] = "";
+    char rawTrack[64] = "";
 };
 
 class AppleServices {

@@ -492,16 +492,30 @@ static void handleAmsEntityUpdate(const uint8_t* data, size_t len) {
     } else if (entityId == 2) {
         // Track entity
         if (attrId == 0) {
+            size_t cpy = min(valLen, sizeof(s_music.rawArtist) - 1);
+            memcpy(s_music.rawArtist, valPtr, cpy);
+            s_music.rawArtist[cpy] = '\0';
             sanitizeAscii(valPtr, valLen, s_music.artist, sizeof(s_music.artist), "");
             changed = true;
         } else if (attrId == 2) {
+            size_t cpy = min(valLen, sizeof(s_music.rawTrack) - 1);
+            memcpy(s_music.rawTrack, valPtr, cpy);
+            s_music.rawTrack[cpy] = '\0';
             sanitizeAscii(valPtr, valLen, s_music.track, sizeof(s_music.track), "");
             changed = true;
         }
     }
 
     if (changed) {
-        BLEManager::enqueueMusicState(s_music.playing, s_music.track, s_music.artist);
+        char rawQuery[116] = "";
+        if (s_music.rawArtist[0] && s_music.rawTrack[0]) {
+            snprintf(rawQuery, sizeof(rawQuery), "%s %s", s_music.rawArtist, s_music.rawTrack);
+        } else if (s_music.rawTrack[0]) {
+            strncpy(rawQuery, s_music.rawTrack, sizeof(rawQuery) - 1);
+        } else if (s_music.rawArtist[0]) {
+            strncpy(rawQuery, s_music.rawArtist, sizeof(rawQuery) - 1);
+        }
+        BLEManager::enqueueMusicState(s_music.playing, s_music.track, s_music.artist, rawQuery);
     }
 }
 
@@ -542,8 +556,10 @@ void AppleServices::onDisconnected() {
     s_music.playing = false;
     s_music.track[0] = '\0';
     s_music.artist[0] = '\0';
+    s_music.rawTrack[0] = '\0';
+    s_music.rawArtist[0] = '\0';
     if (wasPlaying) {
-        BLEManager::enqueueMusicState(false, "", "");
+        BLEManager::enqueueMusicState(false, "", "", "");
     }
 }
 

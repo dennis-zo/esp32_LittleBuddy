@@ -48,6 +48,7 @@ public:
     static void showMessagePopup(const char* title, const char* body);
     static void showAppleNotification(const char* appTag, const char* title, const char* body);
     static void setMusicState(bool playing, const char* track, const char* artist);
+    static void setMusicGenre(MusicGenre genre, const char* genreLabel);
     static bool isMusicPlaying();
     static void showShutdownPopup();
 

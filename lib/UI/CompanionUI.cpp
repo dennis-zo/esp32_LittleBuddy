@@ -174,6 +174,74 @@ static uint32_t alertRestoreAtMs         = 0;
 static lv_obj_t *music_pill_card   = nullptr;
 static lv_obj_t *music_pill_lbl    = nullptr;
 static bool isMusicDancing         = false;
+static MusicGenre currentMusicGenre = GENRE_UNKNOWN;
+static char currentGenreLabel[16]  = "";
+static char currentMusicTrack[48]  = "";
+static char currentMusicArtist[36] = "";
+static int currentDanceMode        = 0;
+static uint32_t nextDanceSwitchMs  = 0;
+
+static int pickRandomDanceMode(MusicGenre genre, int prevMode) {
+    uint32_t r = esp_random() % 100;
+    int chosen = prevMode;
+
+    switch (genre) {
+        case GENRE_ROCK:
+            if (r < 65) chosen = 2;       // Rock & Roll Horns!
+            else if (r < 90) chosen = 1;  // Singing with Mic
+            else chosen = 4;              // Star Energy
+            break;
+
+        case GENRE_DANCE:
+            if (r < 65) chosen = 3;       // DJ Headphones + EQ Visor!
+            else if (r < 90) chosen = 4;  // Disco Star Party
+            else chosen = 0;              // Groove Notes
+            break;
+
+        case GENRE_HIPHOP:
+            if (r < 45) chosen = 3;       // DJ Visor
+            else if (r < 80) chosen = 1;  // Mic Rap/Vocals
+            else chosen = 2;              // Hype Horns
+            break;
+
+        case GENRE_POP: {
+            static const int popPool[4] = { 0, 1, 3, 4 };
+            chosen = popPool[esp_random() % 4];
+            if (chosen == prevMode) chosen = popPool[(esp_random() % 3 + 1) % 4];
+            break;
+        }
+
+        case GENRE_CHILL:
+            chosen = (prevMode == 0) ? 1 : 0;
+            break;
+
+        case GENRE_UNKNOWN:
+        default: {
+            // Uniform random across all 5 dance modes, never repeating the same one twice in a row
+            chosen = (int)(esp_random() % 5);
+            if (chosen == prevMode) chosen = (chosen + 1 + (int)(esp_random() % 4)) % 5;
+            break;
+        }
+    }
+    return chosen;
+}
+
+static void refreshMusicPillLabel() {
+    if (!music_pill_lbl) return;
+    char line[128];
+    char tag[24] = "";
+    if (currentGenreLabel[0] != '\0') {
+        snprintf(tag, sizeof(tag), "[%s] ", currentGenreLabel);
+    }
+    if (currentMusicTrack[0] && currentMusicArtist[0]) {
+        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s%s - %s", tag, currentMusicTrack, currentMusicArtist);
+    } else if (currentMusicTrack[0]) {
+        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s%s", tag, currentMusicTrack);
+    } else {
+        snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %sDANCING TO MUSIC", tag);
+    }
+    lv_label_set_text(music_pill_lbl, line);
+}
 
 static void dismissPersistentBannerIfAny() {
     if (msgPopupPersistent && msg_popup_card) {
@@ -1786,8 +1854,12 @@ static void renderPetPixelFace(uint32_t now) {
         }
 
         case PET_DANCING: {
-            // 5 rotating music dance routines (cycles automatically every 5.5 seconds!)
-            int danceMode = (int)((now / 5500) % 5);
+            // Random + Genre-Smart music dance routines (switches organically every 4.5-6.5 seconds!)
+            if (nextDanceSwitchMs == 0 || (int32_t)(now - nextDanceSwitchMs) >= 0) {
+                currentDanceMode = pickRandomDanceMode(currentMusicGenre, currentDanceMode);
+                nextDanceSwitchMs = now + 4500 + (esp_random() % 2200);
+            }
+            int danceMode = currentDanceMode;
             float beat = now * 0.0085f;
             int dx = (int)roundf(sinf(beat) * 1.6f);
             int dy = (int)roundf(-fabsf(sinf(beat * 2.0f)) * 1.4f);
@@ -3008,21 +3080,23 @@ void CompanionUI::showAppleNotification(const char* appTag, const char* title, c
 }
 
 void CompanionUI::setMusicState(bool playing, const char* track, const char* artist) {
+    bool wasPlaying = isMusicDancing;
     isMusicDancing = playing;
     uint32_t now = millis();
     lastInteractionTime = now;
 
     if (playing) {
+        strncpy(currentMusicTrack, track ? track : "", sizeof(currentMusicTrack) - 1);
+        currentMusicTrack[sizeof(currentMusicTrack) - 1] = '\0';
+        strncpy(currentMusicArtist, artist ? artist : "", sizeof(currentMusicArtist) - 1);
+        currentMusicArtist[sizeof(currentMusicArtist) - 1] = '\0';
+
+        if (!wasPlaying) {
+            currentDanceMode = pickRandomDanceMode(currentMusicGenre, -1);
+            nextDanceSwitchMs = now + 4500 + (esp_random() % 2200);
+        }
         if (music_pill_card && music_pill_lbl) {
-            char line[96];
-            if (track && track[0] && artist && artist[0]) {
-                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s - %s", track, artist);
-            } else if (track && track[0]) {
-                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " %s", track);
-            } else {
-                snprintf(line, sizeof(line), LV_SYMBOL_AUDIO " DANCING TO MUSIC");
-            }
-            lv_label_set_text(music_pill_lbl, line);
+            refreshMusicPillLabel();
             lv_obj_clear_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
         }
         clawdDanceUntil = now + 2000;
@@ -3032,12 +3106,36 @@ void CompanionUI::setMusicState(bool playing, const char* track, const char* art
             setPetExpression(PET_DANCING);
         }
     } else {
+        currentMusicGenre = GENRE_UNKNOWN;
+        currentGenreLabel[0] = '\0';
+        currentMusicTrack[0] = '\0';
+        currentMusicArtist[0] = '\0';
+        nextDanceSwitchMs = 0;
         if (music_pill_card) {
             lv_obj_add_flag(music_pill_card, LV_OBJ_FLAG_HIDDEN);
         }
         if (currentExpression == PET_DANCING) {
             setPetExpression(PET_HAPPY);
         }
+    }
+}
+
+void CompanionUI::setMusicGenre(MusicGenre genre, const char* genreLabel) {
+    currentMusicGenre = genre;
+    strncpy(currentGenreLabel, (genreLabel && genreLabel[0]) ? genreLabel : "", sizeof(currentGenreLabel) - 1);
+    currentGenreLabel[sizeof(currentGenreLabel) - 1] = '\0';
+
+    if (isMusicDancing) {
+        // Immediately jump into the signature move for the newly detected genre!
+        if (genre == GENRE_ROCK) currentDanceMode = 2;       // Rock & Roll Horns!
+        else if (genre == GENRE_DANCE) currentDanceMode = 3; // DJ Headphones + EQ!
+        else if (genre == GENRE_POP) currentDanceMode = (esp_random() % 2 == 0) ? 1 : 4; // Mic or Disco!
+        else if (genre == GENRE_HIPHOP) currentDanceMode = 3;
+        else if (genre == GENRE_CHILL) currentDanceMode = 0;
+        else currentDanceMode = pickRandomDanceMode(GENRE_UNKNOWN, currentDanceMode);
+
+        nextDanceSwitchMs = millis() + 5500;
+        refreshMusicPillLabel();
     }
 }
 

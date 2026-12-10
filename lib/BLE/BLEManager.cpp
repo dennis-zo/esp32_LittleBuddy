@@ -245,7 +245,7 @@ void BLEManager::enqueueMessage(const char* title, const char* body) {
     enqueueCommand(cmd);
 }
 
-void BLEManager::enqueueMusicState(bool playing, const char* track, const char* artist) {
+void BLEManager::enqueueMusicState(bool playing, const char* track, const char* artist, const char* rawQuery) {
     BLECommand cmd;
     cmd.type = BLE_CMD_MUSIC_STATE;
     cmd.intVal = playing ? 1 : 0;
@@ -253,6 +253,8 @@ void BLEManager::enqueueMusicState(bool playing, const char* track, const char* 
     cmd.arg1[sizeof(cmd.arg1) - 1] = '\0';
     strncpy(cmd.arg2, artist ? artist : "", sizeof(cmd.arg2) - 1);
     cmd.arg2[sizeof(cmd.arg2) - 1] = '\0';
+    strncpy(cmd.arg3, rawQuery ? rawQuery : "", sizeof(cmd.arg3) - 1);
+    cmd.arg3[sizeof(cmd.arg3) - 1] = '\0';
     enqueueCommand(cmd);
 }
 
@@ -368,9 +370,15 @@ void BLEManager::parsePayload(const String& val) {
                 if (strcmp(cmdStr, "test") == 0 && doc["val"].is<const char*>()) {
                     const char* tv = doc["val"];
                     if (strcmp(tv, "music_on") == 0) {
-                        enqueueMusicState(true, "Rock Groove", "iPhone Music");
+                        enqueueMusicState(true, "Random Groove", "iPhone Music", "");
                     } else if (strcmp(tv, "music_off") == 0) {
-                        enqueueMusicState(false, "", "");
+                        enqueueMusicState(false, "", "", "");
+                    } else if (strcmp(tv, "music_rock") == 0) {
+                        enqueueMusicState(true, "Enter Sandman", "Metallica", "Metallica Enter Sandman");
+                    } else if (strcmp(tv, "music_dance") == 0) {
+                        enqueueMusicState(true, "Titanium", "David Guetta", "David Guetta Titanium");
+                    } else if (strcmp(tv, "music_pop") == 0) {
+                        enqueueMusicState(true, "Pop Hit", "Noa Kirel", "Noa Kirel");
                     } else if (strcmp(tv, "whatsapp") == 0) {
                         enqueueAppleNotif(4, "WHATSAPP", "WhatsApp", "New message on iPhone!");
                     } else if (strcmp(tv, "call") == 0) {

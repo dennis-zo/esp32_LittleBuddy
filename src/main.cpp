@@ -119,6 +119,11 @@ static void handlePendingBLECommands() {
                 bool playing = (cmd.intVal == 1);
                 if (reactToMusic || !playing) {
                     CompanionUI::setMusicState(playing, cmd.arg1, cmd.arg2);
+                    if (playing && cmd.arg3[0] != '\0') {
+                        NetworkManager::requestMusicGenreLookup(cmd.arg3);
+                    } else if (!playing) {
+                        NetworkManager::clearMusicGenre();
+                    }
                     sendBuddyStateToPhone();
                 }
                 break;
@@ -232,6 +237,14 @@ void loop() {
         lastGpsPacketTime = currentGpsTime;
         CompanionUI::updateRadarDisplay();
         CompanionUI::updatePhoneTelemetry(BLEManager::isConnected(), BLEManager::hasGps(), BLEManager::getTelemetry().speedKmh, BLEManager::getTelemetry().battery);
+    }
+
+    // 1.2 Reactive Music Genre update from Core 0 iTunes API lookup
+    static uint32_t lastGenreVer = 0;
+    uint32_t curGenreVer = NetworkManager::getGenreVersion();
+    if (curGenreVer != lastGenreVer) {
+        lastGenreVer = curGenreVer;
+        CompanionUI::setMusicGenre(NetworkManager::getDetectedGenre(), NetworkManager::getDetectedGenreName());
     }
 
     // 2. Pet blinking & animations

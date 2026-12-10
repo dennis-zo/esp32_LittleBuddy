@@ -44,6 +44,15 @@ struct RadarFlight {
 
 #define MAX_RADAR_FLIGHTS 12
 
+enum MusicGenre : uint8_t {
+    GENRE_UNKNOWN = 0,
+    GENRE_ROCK,
+    GENRE_DANCE,
+    GENRE_POP,
+    GENRE_HIPHOP,
+    GENRE_CHILL
+};
+
 class NetworkManager {
 public:
     static void init(NotificationCallback cb = nullptr);
@@ -77,6 +86,11 @@ public:
     static float getPhoneGpsSpeed();
     static float getPhoneGpsAltitude();
     static float getPhoneGpsHeading();
+    static void requestMusicGenreLookup(const char* rawQuery);
+    static void clearMusicGenre();
+    static MusicGenre getDetectedGenre();
+    static const char* getDetectedGenreName();
+    static uint32_t getGenreVersion();
 
 private:
     static void loadCredentials();

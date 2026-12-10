@@ -55,7 +55,7 @@ public:
                           bool wifi, const char* ssid, bool musicPlaying,
                           bool reactMusic, bool reactNotif, bool reactCall);
     static void enqueueMessage(const char* title, const char* body);
-    static void enqueueMusicState(bool playing, const char* track, const char* artist);
+    static void enqueueMusicState(bool playing, const char* track, const char* artist, const char* rawQuery = nullptr);
     static void enqueueAppleNotif(uint8_t categoryId, const char* appTag, const char* title, const char* body);
     static bool popCommand(BLECommand& outCmd);
     static void parsePayload(const String& payload);
