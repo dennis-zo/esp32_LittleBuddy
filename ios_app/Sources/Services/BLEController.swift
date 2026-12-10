@@ -1,6 +1,7 @@
 import Foundation
 import CoreBluetooth
 import SwiftUI
+import UIKit
 
 struct DiscoveredDevice: Identifiable, Equatable {
     let id: UUID
@@ -48,16 +49,61 @@ final class BLEController: NSObject, ObservableObject {
     private var txCharacteristic: CBCharacteristic?
     private var reconnectWorkItem: DispatchWorkItem?
     private var isManualDisconnect = false
+    private let lastPeripheralKey = "littlebuddy_last_peripheral_uuid"
 
     init(reactions: ReactionEngine) {
         self.reactions = reactions
         super.init()
         Self.shared = self
         self.centralManager = CBCentralManager(delegate: self, queue: .main)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppWillEnterForeground() {
+        guard !demoMode, !isConnected, !isManualDisconnect, centralManager.state == .poweredOn else { return }
+        startScan()
     }
 
     var canControl: Bool {
         isConnected || demoMode
+    }
+
+    /// Re-attaches immediately if iOS is already connected to the bonded SmallFrand-HUD at the system level!
+    @discardableResult
+    private func tryAttachAlreadyConnected() -> Bool {
+        // 1. Check peripherals iOS is ALREADY connected to with our UART service (bonded ANCS/AMS devices!)
+        let connected = centralManager.retrieveConnectedPeripherals(withServices: [Self.serviceUUID])
+        if let target = connected.first(where: { ($0.name ?? "").localizedCaseInsensitiveContains("SmallFrand") }) ?? connected.first {
+            let name = target.name ?? "SmallFrand-HUD"
+            let device = DiscoveredDevice(id: target.identifier, name: name, rssi: -45, peripheral: target)
+            if !discoveredDevices.contains(where: { $0.id == device.id }) {
+                discoveredDevices.append(device)
+            }
+            connect(to: device)
+            return true
+        }
+
+        // 2. Fallback: retrieve last known bonded peripheral by UUID
+        if let savedStr = UserDefaults.standard.string(forKey: lastPeripheralKey),
+           let uuid = UUID(uuidString: savedStr),
+           let known = centralManager.retrievePeripherals(withIdentifiers: [uuid]).first {
+            let name = known.name ?? "SmallFrand-HUD"
+            let device = DiscoveredDevice(id: known.identifier, name: name, rssi: -55, peripheral: known)
+            if !discoveredDevices.contains(where: { $0.id == device.id }) {
+                discoveredDevices.append(device)
+            }
+            if known.state == .connected || known.state == .connecting {
+                connect(to: device)
+                return true
+            }
+        }
+        return false
     }
 
     func startScan() {
@@ -68,6 +114,12 @@ final class BLEController: NSObject, ObservableObject {
         }
         isManualDisconnect = false
         discoveredDevices.removeAll()
+
+        // First: instantly attach if iOS Bluetooth is already connected to SmallFrand-HUD!
+        if tryAttachAlreadyConnected() {
+            return
+        }
+
         isScanning = true
         statusText = "מחפש את SmallFrand-HUD..."
         centralManager.scanForPeripherals(
@@ -78,7 +130,7 @@ final class BLEController: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
             guard let self = self, self.isScanning, !self.isConnected else { return }
             self.stopScan()
-            if self.discoveredDevices.isEmpty {
+            if !self.tryAttachAlreadyConnected() && self.discoveredDevices.isEmpty {
                 self.statusText = "לא נמצא מכשיר — נסה שוב"
             }
         }
@@ -366,6 +418,7 @@ extension BLEController: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         isConnected = true
         connectedDeviceName = peripheral.name ?? "SmallFrand-HUD"
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastPeripheralKey)
         statusText = "מחובר אל \(connectedDeviceName)"
         reactions.triggerNotificationHaptic(.success)
         peripheral.discoverServices([Self.serviceUUID])
