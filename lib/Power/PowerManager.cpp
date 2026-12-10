@@ -51,13 +51,18 @@ void PowerManager::init() {
     pinMode(PIN_SYS_EN, OUTPUT);
     digitalWrite(PIN_SYS_EN, HIGH);
 
-    // Also latch older PCB revision pin if present
+#ifndef BOARD_HAS_PSRAM
+    // Older PCB revision pin (GPIO 35 is used by OPI PSRAM on ESP32-S3R8 — NEVER touch when PSRAM is enabled!)
     pinMode(PIN_SYS_EN_ALT, OUTPUT);
     digitalWrite(PIN_SYS_EN_ALT, HIGH);
+#endif
 
     // Physical PWR and BOOT buttons input
     pinMode(PIN_PWR_KEY, INPUT_PULLUP);
+#ifndef BOARD_HAS_PSRAM
+    // GPIO 36 is used by OPI PSRAM on ESP32-S3R8 — NEVER touch when PSRAM is enabled!
     pinMode(PIN_PWR_KEY_ALT, INPUT_PULLUP);
+#endif
     pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
 
     // Turn Backlight ON immediately
@@ -191,16 +196,22 @@ void PowerManager::shutdown() {
 
     // 2. Wait until PWR button is released so it doesn't immediately re-power on
     uint32_t waitStart = millis();
+#ifndef BOARD_HAS_PSRAM
     while ((digitalRead(PIN_PWR_KEY) == LOW || digitalRead(PIN_PWR_KEY_ALT) == LOW) && (millis() - waitStart < 3000)) {
+#else
+    while ((digitalRead(PIN_PWR_KEY) == LOW) && (millis() - waitStart < 3000)) {
+#endif
         delay(50);
     }
     delay(100);
 
     // 3. Drop SYS_EN LOW to physically cut battery power (AO3401 MOSFET turns OFF)
     digitalWrite(PIN_SYS_EN, LOW);
-    digitalWrite(PIN_SYS_EN_ALT, LOW);
     pinMode(PIN_SYS_EN, INPUT);
+#ifndef BOARD_HAS_PSRAM
+    digitalWrite(PIN_SYS_EN_ALT, LOW);
     pinMode(PIN_SYS_EN_ALT, INPUT);
+#endif
 
     // 4. In case USB is still connected to PC, enter Deep Sleep to halt completely
     esp_deep_sleep_start();
@@ -213,8 +224,12 @@ int PowerManager::checkPowerButton() {
     static bool startupGuard = true;
 
     // Check ONLY physical PWR button (Active LOW)
+#ifndef BOARD_HAS_PSRAM
     bool isPressed = (digitalRead(PIN_PWR_KEY) == LOW) ||
                      (digitalRead(PIN_PWR_KEY_ALT) == LOW);
+#else
+    bool isPressed = (digitalRead(PIN_PWR_KEY) == LOW);
+#endif
 
     // Ignore initial PWR press that powered on the device until released
     if (startupGuard) {

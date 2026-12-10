@@ -752,8 +752,11 @@ void NetworkManager::fetchRadarFlights() {
              "https://opensky-network.org/api/states/all?lamin=%.2f&lomin=%.2f&lamax=%.2f&lomax=%.2f",
              lamin, lomin, lamax, lomax);
 
+    WiFiClientSecure radarClient;
+    radarClient.setInsecure();
+    radarClient.setTimeout(5);
     HTTPClient http;
-    http.begin(url);
+    if (!http.begin(radarClient, url)) return;
     http.setTimeout(4500);
     int httpCode = http.GET();
 

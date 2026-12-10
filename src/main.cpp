@@ -179,6 +179,8 @@ void setup() {
     Serial.println("==============================================");
     Serial.printf("[POWER] Power-Hold GPIO %d & %d latched HIGH. Battery: %.2fV (%d%%)\n",
                   PIN_SYS_EN, PIN_SYS_EN_ALT, PowerManager::getBatteryVoltage(), PowerManager::getBatteryPercentage());
+    Serial.printf("[MEM] Free Heap: %u bytes | PSRAM Total: %u bytes | Free PSRAM: %u bytes\n",
+                  ESP.getFreeHeap(), ESP.getPsramSize(), ESP.getFreePsram());
 
     // 2. Initialize I2C Bus for Touch, IMU and RTC
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
